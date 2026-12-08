@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { computeDepositAmounts, resolveTierForDeposit } from './_lib/portalConfig.ts';
+import { computeDepositAmounts, resolveTierForDeposit } from './_lib/portalConfig.js';
 import {
   errorResponse,
   isRootOwner,
@@ -8,7 +8,7 @@ import {
   readJsonBody,
   resolveSessionAccount,
   sbFetch
-} from './_lib/supabase.ts';
+} from './_lib/supabase.js';
 
 export async function POST(request: Request): Promise<Response> {
   try {

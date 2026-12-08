@@ -5,7 +5,7 @@ import {
   type BuyerOrderRecord,
   type ProductItem,
   type SystemConfig
-} from '../_lib/portalConfig.ts';
+} from '../_lib/portalConfig.js';
 import {
   errorResponse,
   formatLicenseKey,
@@ -20,7 +20,7 @@ import {
   sbRpc,
   setSysConfig,
   type DbAccountRow
-} from '../_lib/supabase.ts';
+} from '../_lib/supabase.js';
 
 interface DbPaymentRow {
   id: string;

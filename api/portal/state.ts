@@ -4,7 +4,7 @@ import {
   mapPermissionsFromDb,
   roundMoney,
   type AccountPermissions
-} from '../_lib/portalConfig.ts';
+} from '../_lib/portalConfig.js';
 import {
   getApiKeyForUser,
   getBuyerOrders,
@@ -17,7 +17,7 @@ import {
   resolveSessionAccount,
   sbFetch,
   type DbAccountRow
-} from '../_lib/supabase.ts';
+} from '../_lib/supabase.js';
 
 interface DbLicenseRow {
   id: string;

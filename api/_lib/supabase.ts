@@ -15,7 +15,7 @@ import {
   type ProductItem,
   type ShopBotConfig,
   type SystemConfig
-} from './portalConfig.ts';
+} from './portalConfig.js';
 
 export interface DbAccountRow {
   id: string;

@@ -4,7 +4,7 @@ import {
   mintLicenseKeys,
   readJsonBody,
   resolveSessionAccount
-} from '../_lib/supabase.ts';
+} from '../_lib/supabase.js';
 
 export async function POST(request: Request): Promise<Response> {
   try {

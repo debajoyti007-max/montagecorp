@@ -4,7 +4,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const ROOT = process.cwd();
-const API_DIR = path.join(ROOT, 'api');
+const API_DIR = path.join(ROOT, '.api-dist');
 const PORT = Number(process.env.API_PORT || 8787);
 
 function loadEnvLocal() {
@@ -25,18 +25,18 @@ function loadEnvLocal() {
 loadEnvLocal();
 
 const ROUTE_MAP = new Map([
-  ['/api/auth/login', 'auth/login.ts'],
-  ['/api/auth/logout', 'auth/logout.ts'],
-  ['/api/portal/state', 'portal/state.ts'],
-  ['/api/portal/settings', 'portal/settings.ts'],
-  ['/api/keys/generate', 'keys/generate.ts'],
-  ['/api/keys/action', 'keys/action.ts'],
-  ['/api/v1/generate_key', 'v1/generate_key.ts'],
-  ['/api/v1/generate_key.php', 'v1/generate_key.ts'],
-  ['/api/deposits', 'deposits.ts'],
-  ['/api/accounts/manage', 'accounts/manage.ts'],
-  ['/api/admin/action', 'admin/action.ts'],
-  ['/api/buyer/public', 'buyer/public.ts']
+  ['/api/auth/login', 'auth/login.js'],
+  ['/api/auth/logout', 'auth/logout.js'],
+  ['/api/portal/state', 'portal/state.js'],
+  ['/api/portal/settings', 'portal/settings.js'],
+  ['/api/keys/generate', 'keys/generate.js'],
+  ['/api/keys/action', 'keys/action.js'],
+  ['/api/v1/generate_key', 'v1/generate_key.js'],
+  ['/api/v1/generate_key.php', 'v1/generate_key.js'],
+  ['/api/deposits', 'deposits.js'],
+  ['/api/accounts/manage', 'accounts/manage.js'],
+  ['/api/admin/action', 'admin/action.js'],
+  ['/api/buyer/public', 'buyer/public.js']
 ]);
 
 const server = http.createServer(async (req, res) => {

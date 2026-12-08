@@ -11,19 +11,19 @@ import {
   mergeCatalogProducts,
   resolveTierForDeposit,
   sanitizePrefix
-} from '../api/_lib/portalConfig.ts';
+} from '../.api-dist/_lib/portalConfig.js';
 import {
   formatLicenseKey,
   hashToken,
   isInDownline,
   timingSafeEqualHex
-} from '../api/_lib/supabase.ts';
-import { POST as loginPost } from '../api/auth/login.ts';
-import { POST as keyActionPost } from '../api/keys/action.ts';
-import { POST as v1GeneratePost } from '../api/v1/generate_key.ts';
-import { POST as adminActionPost } from '../api/admin/action.ts';
-import { POST as buyerPublicPost } from '../api/buyer/public.ts';
-import { GET as stateGet } from '../api/portal/state.ts';
+} from '../.api-dist/_lib/supabase.js';
+import { POST as loginPost } from '../.api-dist/auth/login.js';
+import { POST as keyActionPost } from '../.api-dist/keys/action.js';
+import { POST as v1GeneratePost } from '../.api-dist/v1/generate_key.js';
+import { POST as adminActionPost } from '../.api-dist/admin/action.js';
+import { POST as buyerPublicPost } from '../.api-dist/buyer/public.js';
+import { GET as stateGet } from '../.api-dist/portal/state.js';
 
 function loadEnvLocalIfPresent() {
   const envPath = path.join(process.cwd(), '.env.local');

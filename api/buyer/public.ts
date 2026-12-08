@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { BuyerOrderRecord } from '../_lib/portalConfig.ts';
+import type { BuyerOrderRecord } from '../_lib/portalConfig.js';
 import {
   errorResponse,
   getBuyerOrders,
@@ -9,7 +9,7 @@ import {
   readJsonBody,
   sbFetch,
   setSysConfig
-} from '../_lib/supabase.ts';
+} from '../_lib/supabase.js';
 
 interface PublicLicenseRow {
   license_key: string;

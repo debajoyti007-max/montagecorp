@@ -5,7 +5,7 @@ import {
   readJsonBody,
   resolveSessionAccount,
   sbRpc
-} from '../_lib/supabase.ts';
+} from '../_lib/supabase.js';
 
 export async function POST(request: Request): Promise<Response> {
   try {

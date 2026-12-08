@@ -3,7 +3,7 @@ import {
   mapPermissionsToDb,
   roundMoney,
   type AccountPermissions
-} from '../_lib/portalConfig.ts';
+} from '../_lib/portalConfig.js';
 import {
   errorResponse,
   isInDownline,
@@ -14,7 +14,7 @@ import {
   sbFetch,
   sbRpc,
   type DbAccountRow
-} from '../_lib/supabase.ts';
+} from '../_lib/supabase.js';
 
 export async function POST(request: Request): Promise<Response> {
   try {

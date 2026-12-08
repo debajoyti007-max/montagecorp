@@ -1,4 +1,4 @@
-import { DEFAULT_SHOP_BOT, type ShopBotConfig } from '../_lib/portalConfig.ts';
+import { DEFAULT_SHOP_BOT, type ShopBotConfig } from '../_lib/portalConfig.js';
 import {
   errorResponse,
   getSysConfig,
@@ -9,7 +9,7 @@ import {
   rotateApiKeyForUser,
   sbRpc,
   setSysConfig
-} from '../_lib/supabase.ts';
+} from '../_lib/supabase.js';
 
 export async function POST(request: Request): Promise<Response> {
   try {
