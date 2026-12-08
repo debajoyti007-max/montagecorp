@@ -5,7 +5,7 @@ import {
   mapPermissionsFromDb,
   roundMoney,
   type AccountPermissions
-} from '../_lib/portalConfig.js';
+} from '../../_lib/portalConfig.js';
 import {
   decryptApiToken,
   getOriginFromRequest,
@@ -17,7 +17,7 @@ import {
   resolveSessionAccount,
   sbFetch,
   type DbAccountRow
-} from '../_lib/supabase.js';
+} from '../../_lib/supabase.js';
 
 interface DbLicenseRow {
   id: string;

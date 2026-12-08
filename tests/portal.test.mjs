@@ -18,14 +18,10 @@ import {
   isInDownline,
   timingSafeEqualStr
 } from '../.api-dist/_lib/supabase.js';
-import { POST as loginPost } from '../.api-dist/auth/login.js';
-import { POST as setupOwnerPost } from '../.api-dist/auth/setup-owner.js';
-import { POST as keyActionPost } from '../.api-dist/keys/action.js';
+import { GET as routerGet, POST as routerPost } from '../.api-dist/router.js';
 import { POST as v1GeneratePost } from '../.api-dist/v1/generate_key.js';
 import { POST as v1VerifyPost } from '../.api-dist/v1/verify_key.js';
-import { POST as adminActionPost } from '../.api-dist/admin/action.js';
-import { POST as buyerPublicPost } from '../.api-dist/buyer/public.js';
-import { GET as stateGet } from '../.api-dist/portal/state.js';
+import { GET as stateGet } from '../.api-dist/_routes/portal/state.js';
 
 function loadEnvLocalIfPresent() {
   const envPath = path.join(process.cwd(), '.env.local');
@@ -117,35 +113,38 @@ test('HTTP handler authentication and validation boundaries', async () => {
   );
   assert.equal(rVerifyComma.status, 400);
 
-  const rSetup = await setupOwnerPost(new Request('https://montage.test/api/auth/setup-owner', { method: 'POST', body: '{}' }));
+  const rSetup = await routerPost(new Request('https://montage.test/api/router?route=auth/setup-owner', { method: 'POST', body: '{}' }));
   assert.equal(rSetup.status, 403);
 
-  const r2 = await keyActionPost(
-    new Request('https://montage.test/api/keys/action', {
+  const rUnknown = await routerGet(new Request('https://montage.test/api/router?route=unknown/route'));
+  assert.equal(rUnknown.status, 404);
+
+  const r2 = await routerPost(
+    new Request('https://montage.test/api/router?route=keys/action', {
       method: 'POST',
       body: JSON.stringify({ action: 'pause', licenseKey: 'MONTAGE-TEST' })
     })
   );
   assert.equal(r2.status, 401);
 
-  const r3 = await adminActionPost(
-    new Request('https://montage.test/api/admin/action', {
+  const r3 = await routerPost(
+    new Request('https://montage.test/api/router?route=admin/action', {
       method: 'POST',
       body: JSON.stringify({ type: 'save_system' })
     })
   );
   assert.equal(r3.status, 403);
 
-  const r4 = await loginPost(
-    new Request('https://montage.test/api/auth/login', {
+  const r4 = await routerPost(
+    new Request('https://montage.test/api/router?route=auth/login', {
       method: 'POST',
       body: JSON.stringify({ username: 'only-user' })
     })
   );
   assert.equal(r4.status, 400);
 
-  const r5 = await buyerPublicPost(
-    new Request('https://montage.test/api/buyer/public', {
+  const r5 = await routerPost(
+    new Request('https://montage.test/api/router?route=buyer/public', {
       method: 'POST',
       body: JSON.stringify({ action: 'verify', licenseKey: '' })
     })

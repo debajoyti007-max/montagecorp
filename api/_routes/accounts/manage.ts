@@ -3,7 +3,7 @@ import {
   roundMoney,
   sanitizePermissions,
   type AccountPermissions
-} from '../_lib/portalConfig.js';
+} from '../../_lib/portalConfig.js';
 import {
   errorResponse,
   isInDownline,
@@ -13,7 +13,7 @@ import {
   sbFetch,
   sbRpc,
   type DbAccountRow
-} from '../_lib/supabase.js';
+} from '../../_lib/supabase.js';
 
 export async function POST(request: Request): Promise<Response> {
   try {

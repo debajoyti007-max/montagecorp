@@ -1,5 +1,5 @@
-import { mapPermissionsFromDb, normalizeRole, roundMoney } from '../_lib/portalConfig.js';
-import { errorResponse, jsonResponse, readJsonBody, sbRpc } from '../_lib/supabase.js';
+import { mapPermissionsFromDb, normalizeRole, roundMoney } from '../../_lib/portalConfig.js';
+import { errorResponse, jsonResponse, readJsonBody, sbRpc } from '../../_lib/supabase.js';
 
 export async function POST(request: Request): Promise<Response> {
   try {

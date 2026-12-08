@@ -1,5 +1,5 @@
-import { OWNER_PERMISSIONS } from '../_lib/portalConfig.js';
-import { errorResponse, jsonResponse, readJsonBody, sbRpc, timingSafeEqualStr } from '../_lib/supabase.js';
+import { OWNER_PERMISSIONS } from '../../_lib/portalConfig.js';
+import { errorResponse, jsonResponse, readJsonBody, sbRpc, timingSafeEqualStr } from '../../_lib/supabase.js';
 
 export async function POST(request: Request): Promise<Response> {
   try {

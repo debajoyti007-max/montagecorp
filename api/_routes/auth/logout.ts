@@ -1,4 +1,4 @@
-import { extractBearerToken, jsonResponse, sbFetch } from '../_lib/supabase.js';
+import { extractBearerToken, jsonResponse, sbFetch } from '../../_lib/supabase.js';
 
 export async function POST(request: Request): Promise<Response> {
   const token = extractBearerToken(request);

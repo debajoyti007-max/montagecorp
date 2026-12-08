@@ -26,20 +26,20 @@ function loadEnvLocal() {
 loadEnvLocal();
 
 const ROUTE_MAP = new Map([
-  ['/api/auth/login', 'auth/login.js'],
-  ['/api/auth/logout', 'auth/logout.js'],
-  ['/api/auth/setup-owner', 'auth/setup-owner.js'],
-  ['/api/portal/state', 'portal/state.js'],
-  ['/api/portal/settings', 'portal/settings.js'],
-  ['/api/keys/generate', 'keys/generate.js'],
-  ['/api/keys/action', 'keys/action.js'],
+  ['/api/auth/login', 'router.js'],
+  ['/api/auth/logout', 'router.js'],
+  ['/api/auth/setup-owner', 'router.js'],
+  ['/api/portal/state', 'router.js'],
+  ['/api/portal/settings', 'router.js'],
+  ['/api/keys/generate', 'router.js'],
+  ['/api/keys/action', 'router.js'],
   ['/api/v1/generate_key', 'v1/generate_key.js'],
   ['/api/v1/generate_key.php', 'v1/generate_key.js'],
   ['/api/v1/verify_key', 'v1/verify_key.js'],
-  ['/api/deposits', 'deposits.js'],
-  ['/api/accounts/manage', 'accounts/manage.js'],
-  ['/api/admin/action', 'admin/action.js'],
-  ['/api/buyer/public', 'buyer/public.js']
+  ['/api/deposits', 'router.js'],
+  ['/api/accounts/manage', 'router.js'],
+  ['/api/admin/action', 'router.js'],
+  ['/api/buyer/public', 'router.js']
 ]);
 
 const server = http.createServer(async (req, res) => {

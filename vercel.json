@@ -6,6 +6,34 @@
       "destination": "/api/v1/generate_key"
     },
     {
+      "source": "/api/auth/:action",
+      "destination": "/api/router?route=auth/:action"
+    },
+    {
+      "source": "/api/portal/:action",
+      "destination": "/api/router?route=portal/:action"
+    },
+    {
+      "source": "/api/keys/:action",
+      "destination": "/api/router?route=keys/:action"
+    },
+    {
+      "source": "/api/deposits",
+      "destination": "/api/router?route=deposits"
+    },
+    {
+      "source": "/api/accounts/:action",
+      "destination": "/api/router?route=accounts/:action"
+    },
+    {
+      "source": "/api/admin/:action",
+      "destination": "/api/router?route=admin/:action"
+    },
+    {
+      "source": "/api/buyer/:action",
+      "destination": "/api/router?route=buyer/:action"
+    },
+    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }

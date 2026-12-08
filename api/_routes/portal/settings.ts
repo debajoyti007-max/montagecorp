@@ -1,4 +1,4 @@
-import { DEFAULT_SHOP_BOT, roundMoney, type ShopBotConfig } from '../_lib/portalConfig.js';
+import { DEFAULT_SHOP_BOT, roundMoney, type ShopBotConfig } from '../../_lib/portalConfig.js';
 import {
   errorResponse,
   jsonResponse,
@@ -7,7 +7,7 @@ import {
   rotateApiKeyForUser,
   sbFetch,
   sbRpc
-} from '../_lib/supabase.js';
+} from '../../_lib/supabase.js';
 
 export async function POST(request: Request): Promise<Response> {
   try {

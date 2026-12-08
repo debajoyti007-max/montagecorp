@@ -7,7 +7,7 @@ import {
   sbFetch,
   sbRpc,
   type DbAccountRow
-} from '../_lib/supabase.js';
+} from '../../_lib/supabase.js';
 
 export async function POST(request: Request): Promise<Response> {
   try {

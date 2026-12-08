@@ -4,7 +4,7 @@ import {
   roundMoney,
   type ProductItem,
   type SystemConfig
-} from '../_lib/portalConfig.js';
+} from '../../_lib/portalConfig.js';
 import {
   errorResponse,
   formatLicenseKey,
@@ -14,7 +14,7 @@ import {
   resolveSessionAccount,
   sbFetch,
   sbRpc
-} from '../_lib/supabase.js';
+} from '../../_lib/supabase.js';
 
 export async function POST(request: Request): Promise<Response> {
   try {
