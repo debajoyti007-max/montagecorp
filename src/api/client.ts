@@ -114,7 +114,10 @@ export const portalApi = {
     }
 
     const res = await apiRequest<PortalBootstrapPayload>(fresh ? '/api/portal/state?fresh=1' : '/api/portal/state');
-    if (!token && res && Array.isArray(res.products)) {
+    if (token && !res.user) {
+      setSessionToken('');
+    }
+    if ((!token || !res.user) && res && Array.isArray(res.products)) {
       writePublicBootstrapCache(res);
     }
     return res;
