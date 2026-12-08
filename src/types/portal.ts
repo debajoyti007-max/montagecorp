@@ -115,6 +115,7 @@ export interface DepositRecord {
   payableInr: number;
   method: string;
   utr: string;
+  checkoutUrl?: string;
   status: 'PENDING' | 'COMPLETED' | 'REJECTED';
   createdAt: string;
 }
@@ -135,6 +136,7 @@ export interface AccountRecord {
 
 export interface BuyerOrderRecord {
   id: string;
+  buyerUsername?: string;
   buyerEmail: string;
   key: string;
   productName: string;
@@ -144,6 +146,11 @@ export interface BuyerOrderRecord {
   supplierCostUsd?: number;
   amountInr: number;
   method: string;
+  paymentRef?: string;
+  youpiPaymentId?: string;
+  youpiStatus?: string;
+  settlementState?: string;
+  checkoutUrl?: string;
   status: 'PENDING' | 'COMPLETED' | 'REJECTED';
   createdAt: string;
 }
@@ -175,6 +182,18 @@ export interface SupplierConfigPublic {
   maskedToken: string;
   defaultMarkupPercent: number;
   lastSyncedAt: string;
+}
+
+export interface YoupiConfigPublic {
+  enabled: boolean;
+  apiUrl: string;
+  merchantId: string;
+  hasMerchantKey: boolean;
+  maskedMerchantKey: string;
+  hasWebhookSecret: boolean;
+  maskedWebhookSecret: string;
+  paymentMethod: 'UPI' | 'MANUAL_UPI';
+  autoFulfillOnObserved: boolean;
 }
 
 export interface FinanceSummary {
@@ -210,7 +229,14 @@ export interface PortalBootstrapPayload {
   buyerOrders: BuyerOrderRecord[];
   shopBot: ShopBotConfig;
   system: SystemConfig;
+  youpi?: YoupiConfigPublic;
   supplier?: SupplierConfigPublic;
   financeSummary?: FinanceSummary;
   depositTiers: DepositTier[];
+}
+
+export interface PendingPurchaseIntent {
+  productId: string;
+  planSlot: string;
+  summary: string;
 }

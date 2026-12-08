@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS public.montage_accounts (
     username      TEXT NOT NULL,
     password_hash TEXT NOT NULL,
     email         TEXT NOT NULL DEFAULT '',
-    role          TEXT NOT NULL DEFAULT 'reseller' CHECK (role IN ('owner', 'admin', 'reseller')),
+    role             TEXT NOT NULL DEFAULT 'reseller' CHECK (role IN ('owner', 'admin', 'reseller', 'buyer')),
     balance_usd   NUMERIC(12, 2) NOT NULL DEFAULT 0 CHECK (balance_usd >= 0),
     uplink        TEXT NOT NULL DEFAULT 'system',
     status        TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'BANNED')),
@@ -98,33 +98,43 @@ CREATE TABLE IF NOT EXISTS public.montage_deposits (
     pay_usd     NUMERIC(10, 2) NOT NULL CHECK (pay_usd > 0),
     credit_usd  NUMERIC(10, 2) NOT NULL CHECK (credit_usd > 0),
     payable_inr NUMERIC(12, 2) NOT NULL CHECK (payable_inr > 0),
-    method      TEXT NOT NULL DEFAULT 'UPI',
-    utr         TEXT UNIQUE NOT NULL,
-    status      TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'COMPLETED', 'REJECTED')),
-    reviewed_by TEXT NOT NULL DEFAULT '',
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    method            TEXT NOT NULL DEFAULT 'UPI',
+    utr               TEXT UNIQUE NOT NULL,
+    status            TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'COMPLETED', 'REJECTED')),
+    reviewed_by       TEXT NOT NULL DEFAULT '',
+    youpi_payment_id  TEXT NOT NULL DEFAULT '',
+    youpi_status      TEXT NOT NULL DEFAULT '',
+    settlement_state  TEXT NOT NULL DEFAULT '',
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at        TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 -- 6. Public Storefront Buyer Orders
 CREATE TABLE IF NOT EXISTS public.montage_buyer_orders (
-    id           TEXT PRIMARY KEY,
-    buyer_email  TEXT NOT NULL,
-    product_id   TEXT NOT NULL,
-    product_name TEXT NOT NULL,
-    plan_slot    TEXT NOT NULL,
-    plan_days    NUMERIC(8, 2) NOT NULL DEFAULT 1,
-    amount_usd   NUMERIC(10, 2) NOT NULL CHECK (amount_usd >= 0),
-    amount_inr   NUMERIC(12, 2) NOT NULL CHECK (amount_inr >= 0),
+    id                TEXT PRIMARY KEY,
+    buyer_username    TEXT NOT NULL DEFAULT '',
+    buyer_email       TEXT NOT NULL,
+    product_id        TEXT NOT NULL,
+    product_name      TEXT NOT NULL,
+    plan_slot         TEXT NOT NULL,
+    plan_days         NUMERIC(8, 2) NOT NULL DEFAULT 1,
+    amount_usd        NUMERIC(10, 2) NOT NULL CHECK (amount_usd >= 0),
+    amount_inr        NUMERIC(12, 2) NOT NULL CHECK (amount_inr >= 0),
     method            TEXT NOT NULL,
     payment_ref       TEXT UNIQUE NOT NULL,
     status            TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'COMPLETED', 'REJECTED')),
     license_key       TEXT NOT NULL DEFAULT 'PENDING_REVIEW',
     duration_id       INT NOT NULL DEFAULT 0,
     supplier_cost_usd NUMERIC(10, 2) NOT NULL DEFAULT 0,
+    youpi_payment_id  TEXT NOT NULL DEFAULT '',
+    youpi_status      TEXT NOT NULL DEFAULT '',
+    settlement_state  TEXT NOT NULL DEFAULT '',
     created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at        TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+CREATE INDEX IF NOT EXISTS idx_montage_buyer_orders_user_lower
+    ON public.montage_buyer_orders (LOWER(buyer_username), created_at DESC);
 
 -- 7. Audit Activities
 CREATE TABLE IF NOT EXISTS public.montage_activities (
@@ -1285,3 +1295,100 @@ GRANT EXECUTE ON FUNCTION public.rpc_montage_buyer_self_reset(TEXT) TO service_r
 
 REVOKE ALL ON FUNCTION public.rpc_montage_key_action(TEXT, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_montage_key_action(TEXT, TEXT, TEXT) TO service_role;
+
+-- RPC 11: Buyer self-registration with strict least-privilege defaults
+CREATE OR REPLACE FUNCTION public.rpc_montage_register_buyer(
+    p_username TEXT,
+    p_email    TEXT,
+    p_password TEXT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+    v_clean_user TEXT := LOWER(TRIM(COALESCE(p_username, '')));
+    v_clean_email TEXT := LOWER(TRIM(COALESCE(p_email, '')));
+    v_clean_pass TEXT := COALESCE(p_password, '');
+    v_new_id UUID;
+    v_token TEXT;
+    v_exp TIMESTAMPTZ := now() + INTERVAL '14 days';
+    v_perms JSONB := jsonb_build_object(
+        'generateKeys', false,
+        'keyHistory', false,
+        'transactions', false,
+        'telegramBot', false,
+        'addBalance', false,
+        'deposits', false,
+        'subResellers', false,
+        'deviceReset', false,
+        'resetKeys', false,
+        'apiAccess', false
+    );
+BEGIN
+    IF current_user NOT IN ('postgres', 'service_role', 'supabase_admin')
+       AND COALESCE(current_setting('request.jwt.claim.role', true), '') != 'service_role' THEN
+        RETURN jsonb_build_object('success', false, 'error', 'Forbidden: service_role required.');
+    END IF;
+
+    IF v_clean_user !~ '^[a-z0-9_.-]{3,32}$' THEN
+        RETURN jsonb_build_object('success', false, 'error', 'Username must be 3-32 characters (a-z, 0-9, _.-).');
+    END IF;
+    IF v_clean_email = '' OR v_clean_email !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' THEN
+        RETURN jsonb_build_object('success', false, 'error', 'Valid email address is required.');
+    END IF;
+    IF LENGTH(v_clean_pass) < 6 THEN
+        RETURN jsonb_build_object('success', false, 'error', 'Password must be at least 6 characters.');
+    END IF;
+
+    IF EXISTS (SELECT 1 FROM public.montage_accounts WHERE LOWER(email) = v_clean_email) THEN
+        RETURN jsonb_build_object('success', false, 'error', 'An account with this email already exists.');
+    END IF;
+
+    INSERT INTO public.montage_accounts (
+        username, password_hash, email, role, balance_usd, uplink, status, permissions, discount_percent, allowed_products
+    ) VALUES (
+        v_clean_user,
+        extensions.crypt(v_clean_pass, extensions.gen_salt('bf', 10)),
+        v_clean_email,
+        'buyer',
+        0,
+        'self_signup',
+        'ACTIVE',
+        v_perms,
+        0,
+        '[]'::jsonb
+    )
+    RETURNING id INTO v_new_id;
+
+    v_token := 'mc_sess_' || encode(extensions.gen_random_bytes(24), 'hex');
+    INSERT INTO public.montage_sessions (account_id, session_token, expires_at)
+    VALUES (v_new_id, v_token, v_exp);
+
+    INSERT INTO public.montage_activities (title, event_type, details, actor_username, status)
+    VALUES ('Buyer Registered', 'AUTH', 'Registered buyer @' || v_clean_user, v_clean_user, 'SUCCESS');
+
+    RETURN jsonb_build_object(
+        'success', true,
+        'session_token', v_token,
+        'user', jsonb_build_object(
+            'id', v_new_id,
+            'username', v_clean_user,
+            'email', v_clean_email,
+            'role', 'buyer',
+            'balanceUsd', 0,
+            'uplink', 'self_signup',
+            'status', 'ACTIVE',
+            'permissions', v_perms,
+            'discountPercent', 0,
+            'allowedProducts', '[]'::jsonb
+        )
+    );
+EXCEPTION WHEN unique_violation THEN
+    RETURN jsonb_build_object('success', false, 'error', 'Username already exists.');
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.rpc_montage_register_buyer(TEXT, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rpc_montage_register_buyer(TEXT, TEXT, TEXT) TO service_role;

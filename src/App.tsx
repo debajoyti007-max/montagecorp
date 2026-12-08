@@ -3,7 +3,14 @@ import { getSessionToken, portalApi } from './api/client.ts';
 import { DrawerMenu } from './components/DrawerMenu.tsx';
 import { TopBar } from './components/TopBar.tsx';
 import { defaultPageForRole, DEPOSIT_TIERS, THEME_PRESETS } from './data/constants.ts';
-import { AdminAccountsView, AdminCatalogView, AdminDepositsView, AdminKeysView, AdminOverviewView, AdminSettingsView } from './pages/AdminPages.tsx';
+import {
+  AdminAccountsView,
+  AdminCatalogView,
+  AdminDepositsView,
+  AdminKeysView,
+  AdminOverviewView,
+  AdminSettingsView
+} from './pages/AdminPages.tsx';
 import { BuyerOrdersView, BuyerStoreView, BuyerVerifyView } from './pages/BuyerPages.tsx';
 import { LoginPage } from './pages/LoginPage.tsx';
 import { ProfilePage } from './pages/ProfilePage.tsx';
@@ -17,7 +24,7 @@ import {
   SubSellersView,
   TransactionsView
 } from './pages/SellerPages.tsx';
-import type { NavPage, PortalBootstrapPayload, PortalRole, ThemeId } from './types/portal.ts';
+import type { NavPage, PendingPurchaseIntent, PortalBootstrapPayload, PortalRole, ThemeId } from './types/portal.ts';
 
 interface ToastState {
   kind: 'success' | 'error' | 'info';
@@ -64,9 +71,10 @@ export const App: React.FC = () => {
       return 'steel-cyan';
     }
   });
-  const [roleView, setRoleView] = useState<PortalRole>('reseller');
-  const [activePage, setActivePage] = useState<NavPage>('key-generator');
-  const [buyerMode, setBuyerMode] = useState(false);
+  const [roleView, setRoleView] = useState<PortalRole>('buyer');
+  const [activePage, setActivePage] = useState<NavPage>('buyer-store');
+  const [authScreen, setAuthScreen] = useState(false);
+  const [pendingPurchase, setPendingPurchase] = useState<PendingPurchaseIntent | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -77,7 +85,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), 3000);
+    const t = window.setTimeout(() => setToast(null), 3200);
     return () => window.clearTimeout(t);
   }, [toast]);
 
@@ -94,43 +102,105 @@ export const App: React.FC = () => {
     } catch {}
   }, [theme]);
 
-  const refreshPortal = useCallback(async (keepView = true) => {
-    try {
-      const payload = await portalApi.fetchBootstrap();
-      setData(payload);
-      if (!keepView && payload.user) {
-        const nextRole = payload.user.role;
-        setRoleView(nextRole);
-        setActivePage(defaultPageForRole(nextRole));
+  const refreshPortal = useCallback(
+    async (keepView = true) => {
+      try {
+        const payload = await portalApi.fetchBootstrap();
+        setData(payload);
+        if (!keepView) {
+          if (payload.user) {
+            const nextRole = payload.user.role;
+            setRoleView(nextRole);
+            setActivePage(defaultPageForRole(nextRole));
+          } else {
+            setRoleView('buyer');
+            setActivePage('buyer-store');
+          }
+        }
+      } catch (err) {
+        notify('error', err instanceof Error ? err.message : 'Failed to load portal data');
+      } finally {
+        setLoading(false);
       }
-    } catch (err) {
-      notify('error', err instanceof Error ? err.message : 'Failed to load portal data');
-    } finally {
-      setLoading(false);
-    }
-  }, [notify]);
+    },
+    [notify]
+  );
 
   useEffect(() => {
     void refreshPortal(false);
   }, [refreshPortal]);
 
+  // Handle YouPI-PG return redirect (?youpi_order=MC_ORD_... or ?youpi_deposit=MC_DEP_...)
+  useEffect(() => {
+    if (loading || !data.user) return;
+    const params = new URLSearchParams(window.location.search);
+    const youpiOrder = params.get('youpi_order');
+    const youpiDep = params.get('youpi_deposit');
+    if (youpiOrder) {
+      window.history.replaceState({}, '', window.location.pathname);
+      void portalApi
+        .syncYoupiOrder(youpiOrder)
+        .then(async () => {
+          await refreshPortal(true);
+          setRoleView('buyer');
+          setActivePage('buyer-orders');
+          notify('info', `Checked YouPI status for ${youpiOrder}`);
+        })
+        .catch(() => {});
+    } else if (youpiDep) {
+      window.history.replaceState({}, '', window.location.pathname);
+      setRoleView('reseller');
+      setActivePage('add-balance');
+      notify('info', `Returned from YouPI deposit ${youpiDep}`);
+    }
+  }, [loading, data.user, refreshPortal, notify]);
+
+  const openLoginWithIntent = useCallback((intent?: PendingPurchaseIntent) => {
+    if (intent) setPendingPurchase(intent);
+    setAuthScreen(true);
+  }, []);
+
+  const handleAuthSuccess = useCallback(
+    async (role: PortalRole, label: string) => {
+      setAuthScreen(false);
+      await refreshPortal(false);
+      if (pendingPurchase) {
+        setRoleView('buyer');
+        setActivePage('buyer-store');
+      } else {
+        setRoleView(role);
+        setActivePage(defaultPageForRole(role));
+      }
+      notify('success', `Signed in as @${label}`);
+    },
+    [pendingPurchase, refreshPortal, notify]
+  );
+
   const handleLogin = async (username: string, password: string) => {
     try {
       const res = await portalApi.login(username, password);
-      setBuyerMode(false);
-      await refreshPortal(false);
-      setRoleView(res.role);
-      setActivePage(defaultPageForRole(res.role));
-      notify('success', `Signed in as @${username}`);
+      await handleAuthSuccess(res.role, username);
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Sign in failed');
     }
   };
 
+  const handleRegisterBuyer = async (payload: { username: string; email: string; password: string }) => {
+    try {
+      const res = await portalApi.registerBuyer(payload);
+      await handleAuthSuccess(res.role, payload.username);
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Registration failed');
+    }
+  };
+
   const handleLogout = async () => {
     await portalApi.logout();
-    setBuyerMode(false);
+    setPendingPurchase(null);
+    setAuthScreen(false);
     setData((prev) => ({ ...prev, user: null }));
+    setRoleView('buyer');
+    setActivePage('buyer-store');
     await refreshPortal(false);
   };
 
@@ -144,12 +214,14 @@ export const App: React.FC = () => {
     );
   }
 
-  if (!hasSession && !buyerMode) {
+  if (authScreen && !hasSession) {
     return (
       <div className="mc-shell">
         <LoginPage
           needsOwnerSetup={Boolean(data.needsOwnerSetup)}
+          pendingSummary={pendingPurchase?.summary}
           onLogin={handleLogin}
+          onRegisterBuyer={handleRegisterBuyer}
           onSetupOwner={async (payload) => {
             try {
               await portalApi.setupOwner(payload);
@@ -160,11 +232,7 @@ export const App: React.FC = () => {
               return false;
             }
           }}
-          onEnterBuyer={() => {
-            setBuyerMode(true);
-            setRoleView('buyer');
-            setActivePage('buyer-store');
-          }}
+          onBackToShowcase={() => setAuthScreen(false)}
         />
         {toast && <div className={`toast-banner ${toast.kind}`}>{toast.message}</div>}
       </div>
@@ -181,10 +249,18 @@ export const App: React.FC = () => {
       <TopBar
         roleView={effectiveRoleView}
         actualRole={currentUser?.role}
+        username={currentUser?.username}
         balanceUsd={currentUser?.balanceUsd ?? 0}
         activeTheme={theme}
         alerts={data.activities.slice(0, 6).map((a) => ({ id: a.id, title: a.title, detail: a.details }))}
-        onNavigate={setActivePage}
+        onNavigate={(page) => {
+          if (!hasSession && page === 'buyer-orders') {
+            openLoginWithIntent();
+            return;
+          }
+          setActivePage(page);
+        }}
+        onRequireLogin={() => openLoginWithIntent()}
         onSelectTheme={setTheme}
         onOpenMenu={() => setMenuOpen(true)}
       />
@@ -202,27 +278,35 @@ export const App: React.FC = () => {
           setRoleView(next);
           setActivePage(defaultPageForRole(next));
         }}
+        onRequireLogin={() => openLoginWithIntent()}
         onClose={() => setMenuOpen(false)}
         onLogout={handleLogout}
       />
 
       <main className="workspace">
-        {/* Buyer Views */}
+        {/* Public Showcase / Authenticated Buyer Checkout Views */}
         {activePage === 'buyer-store' && (
           <BuyerStoreView
             products={data.products}
             system={data.system}
+            youpi={data.youpi}
+            isAuthenticated={hasSession}
+            userEmail={currentUser?.email}
+            initialSelection={hasSession ? pendingPurchase : null}
+            onConsumeInitialSelection={() => setPendingPurchase(null)}
+            onRequireLogin={(intent) => openLoginWithIntent(intent)}
             onPlaceOrder={async (payload) => {
               try {
                 const res = await portalApi.placeBuyerOrder(payload);
                 await refreshPortal();
-                notify('success', 'Order completed');
-                return res.order;
+                notify('success', res.checkoutUrl ? 'Redirecting to YouPI Payment...' : 'Order submitted');
+                return res;
               } catch (err) {
                 notify('error', err instanceof Error ? err.message : 'Order failed');
                 return null;
               }
             }}
+            onNavigateOrders={() => setActivePage('buyer-orders')}
             onNotify={notify}
           />
         )}
@@ -248,10 +332,19 @@ export const App: React.FC = () => {
           />
         )}
 
-        {activePage === 'buyer-orders' && (
+        {activePage === 'buyer-orders' && hasSession && (
           <BuyerOrdersView
             orders={data.buyerOrders}
             products={data.products}
+            onSyncYoupiOrder={async (orderId) => {
+              try {
+                await portalApi.syncYoupiOrder(orderId);
+                await refreshPortal();
+                notify('success', 'Payment status refreshed');
+              } catch (err) {
+                notify('error', err instanceof Error ? err.message : 'Status check failed');
+              }
+            }}
             onTrackOrder={async (orderId, buyerEmail) => {
               try {
                 const res = await portalApi.trackBuyerOrder(orderId, buyerEmail);
@@ -265,8 +358,8 @@ export const App: React.FC = () => {
           />
         )}
 
-        {/* Seller Views */}
-        {currentUser && activePage === 'dashboard' && (
+        {/* Seller / Reseller Views */}
+        {currentUser && currentUser.role !== 'buyer' && activePage === 'dashboard' && (
           <DashboardView
             user={currentUser}
             keys={data.keys}
@@ -276,7 +369,7 @@ export const App: React.FC = () => {
           />
         )}
 
-        {currentUser && activePage === 'key-generator' && (
+        {currentUser && currentUser.role !== 'buyer' && activePage === 'key-generator' && (
           <KeyGeneratorView
             products={data.products}
             user={currentUser}
@@ -296,17 +389,18 @@ export const App: React.FC = () => {
           />
         )}
 
-        {currentUser && activePage === 'add-balance' && (
+        {currentUser && currentUser.role !== 'buyer' && activePage === 'add-balance' && (
           <AddBalanceView
             tiers={data.depositTiers}
             system={data.system}
+            youpi={data.youpi}
             deposits={data.deposits}
             onSubmitDeposit={async (payload) => {
               try {
-                await portalApi.submitDeposit(payload);
+                const res = await portalApi.submitDeposit(payload);
                 await refreshPortal();
-                notify('success', 'Deposit submitted');
-                return true;
+                notify('success', res.checkoutUrl ? 'Opening YouPI Checkout...' : 'Deposit submitted');
+                return res.checkoutUrl ? { checkoutUrl: res.checkoutUrl } : true;
               } catch (err) {
                 notify('error', err instanceof Error ? err.message : 'Deposit failed');
                 return false;
@@ -315,7 +409,7 @@ export const App: React.FC = () => {
           />
         )}
 
-        {currentUser && activePage === 'key-history' && (
+        {currentUser && currentUser.role !== 'buyer' && activePage === 'key-history' && (
           <KeyHistoryView
             keys={data.keys}
             canDeviceReset={currentUser.role === 'owner' || currentUser.role === 'admin' || currentUser.permissions.deviceReset}
@@ -333,11 +427,11 @@ export const App: React.FC = () => {
           />
         )}
 
-        {currentUser && activePage === 'transactions' && (
+        {currentUser && currentUser.role !== 'buyer' && activePage === 'transactions' && (
           <TransactionsView activities={data.activities} deposits={data.deposits} />
         )}
 
-        {currentUser && activePage === 'api-access' && (
+        {currentUser && currentUser.role !== 'buyer' && activePage === 'api-access' && (
           <ApiAccessView
             apiKey={currentUser.apiKey}
             products={data.products}
@@ -355,7 +449,7 @@ export const App: React.FC = () => {
           />
         )}
 
-        {currentUser && activePage === 'shop-bot' && (
+        {currentUser && currentUser.role !== 'buyer' && activePage === 'shop-bot' && (
           <ShopBotView
             shopBot={data.shopBot}
             onSave={async (next) => {
@@ -370,7 +464,7 @@ export const App: React.FC = () => {
           />
         )}
 
-        {currentUser && activePage === 'sub-sellers' && (
+        {currentUser && currentUser.role !== 'buyer' && activePage === 'sub-sellers' && (
           <SubSellersView
             subSellers={data.accounts}
             parentBalance={currentUser.balanceUsd}
@@ -424,7 +518,7 @@ export const App: React.FC = () => {
           />
         )}
 
-        {/* Admin Views */}
+        {/* Admin & Owner Views */}
         {currentUser && (currentUser.role === 'owner' || currentUser.role === 'admin') && (
           <>
             {activePage === 'admin-overview' && (
@@ -576,6 +670,7 @@ export const App: React.FC = () => {
               <AdminSettingsView
                 system={data.system}
                 supplier={data.supplier}
+                youpi={data.youpi}
                 isRootOwner={currentUser.role === 'owner'}
                 onSaveSystem={async (next) => {
                   try {
@@ -591,6 +686,15 @@ export const App: React.FC = () => {
                     await portalApi.saveSupplierConfig(next);
                     await refreshPortal();
                     notify('success', 'Supplier configuration updated');
+                  } catch (err) {
+                    notify('error', err instanceof Error ? err.message : 'Failed');
+                  }
+                }}
+                onSaveYoupi={async (next) => {
+                  try {
+                    await portalApi.saveYoupiConfig(next);
+                    await refreshPortal();
+                    notify('success', 'YouPI-PG gateway settings saved');
                   } catch (err) {
                     notify('error', err instanceof Error ? err.message : 'Failed');
                   }

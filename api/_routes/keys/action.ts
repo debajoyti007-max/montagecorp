@@ -15,6 +15,9 @@ export async function POST(request: Request): Promise<Response> {
     if (!actor) {
       return errorResponse('Unauthorized: Please sign in again.', 401);
     }
+    if (actor.role === 'buyer') {
+      return errorResponse('Forbidden: Buyers can self-reset HWID from the Verify Key screen.', 403);
+    }
 
     const body = await readJsonBody<{
       action?: 'pause' | 'reset_hwid' | 'ban' | 'unban' | 'delete';

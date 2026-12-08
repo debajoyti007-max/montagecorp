@@ -61,6 +61,10 @@ export async function POST(request: Request): Promise<Response> {
       action?: 'BAN' | 'UNBAN';
     }>(request);
 
+    if (actor.role === 'buyer') {
+      return errorResponse('Forbidden: Buyer accounts cannot manage reseller accounts.', 403);
+    }
+
     const privileged = actor.role === 'owner' || actor.role === 'admin';
 
     if (body.type === 'create') {

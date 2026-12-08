@@ -76,6 +76,19 @@ export const portalApi = {
     return { sessionToken: res.sessionToken, role: res.user.role };
   },
 
+  async registerBuyer(payload: {
+    username: string;
+    email: string;
+    password: string;
+  }): Promise<{ sessionToken: string; role: PortalRole }> {
+    const res = await apiRequest<{ sessionToken: string; user: { role: PortalRole } }>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    setSessionToken(res.sessionToken);
+    return { sessionToken: res.sessionToken, role: res.user?.role ?? 'buyer' };
+  },
+
   setupOwner(payload: { setupKey: string; username: string; email: string; password: string }): Promise<{ success: boolean; username: string }> {
     return apiRequest('/api/auth/setup-owner', {
       method: 'POST',
@@ -121,8 +134,8 @@ export const portalApi = {
   submitDeposit(payload: {
     tier: DepositTier;
     method: string;
-    utr: string;
-  }): Promise<{ success: boolean }> {
+    utr?: string;
+  }): Promise<{ success: boolean; paymentId?: string; status?: string; checkoutUrl?: string }> {
     return apiRequest('/api/deposits', {
       method: 'POST',
       body: JSON.stringify(payload)
@@ -230,6 +243,21 @@ export const portalApi = {
     });
   },
 
+  saveYoupiConfig(youpi: {
+    enabled?: boolean;
+    apiUrl?: string;
+    merchantId?: string;
+    merchantKey?: string;
+    webhookSecret?: string;
+    paymentMethod?: 'UPI' | 'MANUAL_UPI';
+    autoFulfillOnObserved?: boolean;
+  }): Promise<{ success: boolean }> {
+    return apiRequest('/api/admin/action', {
+      method: 'POST',
+      body: JSON.stringify({ type: 'save_youpi', youpi })
+    });
+  },
+
   saveShopBot(shopBot: ShopBotConfig): Promise<{ success: boolean }> {
     return apiRequest('/api/portal/settings', {
       method: 'POST',
@@ -282,11 +310,18 @@ export const portalApi = {
     planSlot: string;
     buyerEmail: string;
     method: string;
-    paymentRef: string;
-  }): Promise<{ order: BuyerOrderRecord }> {
+    paymentRef?: string;
+  }): Promise<{ order: BuyerOrderRecord; checkoutUrl?: string }> {
     return apiRequest('/api/buyer/public', {
       method: 'POST',
       body: JSON.stringify({ action: 'order', ...payload })
+    });
+  },
+
+  syncYoupiOrder(orderId: string): Promise<{ order: BuyerOrderRecord }> {
+    return apiRequest('/api/buyer/public', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'sync_youpi', orderId })
     });
   },
 

@@ -1,3 +1,4 @@
+import { fulfillBuyerOrderOnce } from '../../_lib/buyerFulfill.js';
 import {
   normalizePlatform,
   normalizeProductVariants,
@@ -6,13 +7,11 @@ import {
   type SystemConfig
 } from '../../_lib/portalConfig.js';
 import {
-  callSupplierGenerateKey,
   saveSupplierSettings,
   syncSupplierCatalogToDb
 } from '../../_lib/supplier.js';
 import {
   errorResponse,
-  formatLicenseKey,
   jsonResponse,
   loadProducts,
   loadSystemConfig,
@@ -21,6 +20,7 @@ import {
   sbFetch,
   sbRpc
 } from '../../_lib/supabase.js';
+import { saveYoupiSettings } from '../../_lib/youpi.js';
 
 interface BuyerOrderDbRow {
   id: string;
@@ -30,6 +30,7 @@ interface BuyerOrderDbRow {
   duration_id?: number;
   supplier_cost_usd?: number | string;
   status: string;
+  license_key: string;
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -47,7 +48,8 @@ export async function POST(request: Request): Promise<Response> {
         | 'save_system'
         | 'sync_supplier'
         | 'apply_markup'
-        | 'save_supplier';
+        | 'save_supplier'
+        | 'save_youpi';
       depositId?: string;
       orderId?: string;
       decision?: 'COMPLETED' | 'REJECTED';
@@ -58,6 +60,15 @@ export async function POST(request: Request): Promise<Response> {
         apiUrl?: string;
         apiToken?: string;
         defaultMarkupPercent?: number;
+      };
+      youpi?: {
+        enabled?: boolean;
+        apiUrl?: string;
+        merchantId?: string;
+        merchantKey?: string;
+        webhookSecret?: string;
+        paymentMethod?: 'UPI' | 'MANUAL_UPI';
+        autoFulfillOnObserved?: boolean;
       };
     }>(request);
 
@@ -84,54 +95,27 @@ export async function POST(request: Request): Promise<Response> {
         return errorResponse('Order ID and valid decision required.', 400);
       }
 
-      let licenseKey = '';
-      let supplierCostUsd = 0;
-
       if (decision === 'COMPLETED') {
-        const [rows, products] = await Promise.all([
-          sbFetch<BuyerOrderDbRow[]>(
-            `/rest/v1/montage_buyer_orders?id=eq.${encodeURIComponent(orderId)}&select=id,product_id,product_name,plan_slot,duration_id,supplier_cost_usd,status&limit=1`
-          ),
-          loadProducts()
-        ]);
+        const rows = await sbFetch<BuyerOrderDbRow[]>(
+          `/rest/v1/montage_buyer_orders?id=eq.${encodeURIComponent(orderId)}&select=id,product_id,product_name,plan_slot,duration_id,supplier_cost_usd,status,license_key&limit=1`
+        );
         const ord = Array.isArray(rows) ? rows[0] : null;
         if (!ord) return errorResponse('Buyer order not found.', 404);
         if (ord.status !== 'PENDING') {
           return errorResponse(`Order already processed (${ord.status}).`, 400);
         }
 
-        const matchedProd = products.find(
-          (p) =>
-            p.id.toLowerCase() === ord.product_id.toLowerCase() ||
-            p.name.toLowerCase() === ord.product_name.toLowerCase()
-        );
-        const matchedVar = matchedProd?.variants.find(
-          (v) =>
-            (ord.duration_id && v.durationId === ord.duration_id) ||
-            v.slot.toLowerCase() === ord.plan_slot.toLowerCase()
-        );
-
-        const resolvedDurationId = matchedVar?.durationId ?? (ord.duration_id && ord.duration_id > 0 ? ord.duration_id : undefined);
-        const resolvedSupProdId = matchedProd?.supplierProductId ?? undefined;
-        supplierCostUsd = roundMoney(matchedVar?.supplierPriceUsd ?? Number(ord.supplier_cost_usd ?? 0));
-
-        if (resolvedDurationId !== undefined || resolvedSupProdId !== undefined) {
-          try {
-            const upstream = await callSupplierGenerateKey({
-              durationId: resolvedDurationId,
-              productId: resolvedSupProdId,
-              quantity: 1,
-              idempotencyKey: `BUYER-${ord.id}`
-            });
-            licenseKey = upstream.keys[0] ?? '';
-          } catch (supErr) {
-            return errorResponse(
-              supErr instanceof Error ? supErr.message : 'Upstream supplier fulfillment failed.',
-              502
-            );
+        try {
+          const fulfilled = await fulfillBuyerOrderOnce(ord, actor.username);
+          if (!fulfilled.fulfilled) {
+            return errorResponse(fulfilled.error || 'Upstream supplier fulfillment failed.', fulfilled.inProgress ? 409 : 502);
           }
-        } else {
-          licenseKey = formatLicenseKey('MONTAGE');
+          return jsonResponse({ success: true, status: 'COMPLETED', key: fulfilled.licenseKey });
+        } catch (supErr) {
+          return errorResponse(
+            supErr instanceof Error ? supErr.message : 'Upstream supplier fulfillment failed.',
+            502
+          );
         }
       }
 
@@ -141,12 +125,12 @@ export async function POST(request: Request): Promise<Response> {
           p_actor_username: actor.username,
           p_order_id: orderId,
           p_decision: decision,
-          p_license_key: licenseKey,
-          p_supplier_cost_usd: supplierCostUsd
+          p_license_key: '',
+          p_supplier_cost_usd: 0
         }
       );
       if (!res?.success) return errorResponse(res?.error || 'Failed reviewing order.', 400);
-      return jsonResponse({ success: true, status: res.status, key: licenseKey });
+      return jsonResponse({ success: true, status: res.status, key: '' });
     }
 
     if (body.type === 'sync_supplier') {
@@ -183,6 +167,25 @@ export async function POST(request: Request): Promise<Response> {
         })
       }).catch(() => {});
       return jsonResponse({ success: true, markupPercent, ...result });
+    }
+
+    if (body.type === 'save_youpi') {
+      if (actor.role !== 'owner') {
+        return errorResponse('Only Owners can update YouPI-PG gateway settings.', 403);
+      }
+      const youpi = await saveYoupiSettings(body.youpi ?? {});
+      await sbFetch('/rest/v1/montage_activities', {
+        method: 'POST',
+        headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify({
+          title: 'YouPI-PG Gateway Updated',
+          event_type: 'SECURITY',
+          details: `YouPI-PG ${youpi.enabled ? 'enabled' : 'disabled'} (${youpi.paymentMethod})`,
+          actor_username: actor.username,
+          status: 'SUCCESS'
+        })
+      }).catch(() => {});
+      return jsonResponse({ success: true, youpi });
     }
 
     if (body.type === 'save_supplier') {

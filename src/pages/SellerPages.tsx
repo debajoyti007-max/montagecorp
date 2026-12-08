@@ -12,7 +12,8 @@ import type {
   NavPage,
   ProductItem,
   ShopBotConfig,
-  SystemConfig
+  SystemConfig,
+  YoupiConfigPublic
 } from '../types/portal.ts';
 import { CreateAccountModal } from '../components/CreateAccountModal.tsx';
 import {
@@ -399,13 +400,17 @@ export const KeyGeneratorView: React.FC<{
 export const AddBalanceView: React.FC<{
   tiers: DepositTier[];
   system: SystemConfig;
+  youpi?: YoupiConfigPublic;
   deposits: DepositRecord[];
-  onSubmitDeposit: (payload: { tier: DepositTier; method: string; utr: string }) => Promise<boolean>;
-}> = ({ tiers, system, deposits, onSubmitDeposit }) => {
+  onSubmitDeposit: (payload: { tier: DepositTier; method: string; utr?: string }) => Promise<{ checkoutUrl?: string } | boolean>;
+}> = ({ tiers, system, youpi, deposits, onSubmitDeposit }) => {
   const [selectedTierId, setSelectedTierId] = useState(tiers[0]?.id ?? 'tier-1');
-  const [paymentMethod, setPaymentMethod] = useState<'UPI' | 'USDT (TRC20)'>('UPI');
+  const [paymentMethod, setPaymentMethod] = useState<'YOUPI_UPI' | 'UPI' | 'USDT (TRC20)'>(
+    youpi?.enabled ? 'YOUPI_UPI' : 'UPI'
+  );
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [utr, setUtr] = useState('');
+  const [pendingYoupiUrl, setPendingYoupiUrl] = useState('');
   const [busy, setBusy] = useState(false);
 
   const selectedTier = tiers.find((t) => t.id === selectedTierId) ?? tiers[0];
@@ -417,8 +422,19 @@ export const AddBalanceView: React.FC<{
     e.preventDefault();
     setBusy(true);
     try {
-      const ok = await onSubmitDeposit({ tier: selectedTier, method: paymentMethod, utr });
-      if (ok) {
+      const res = await onSubmitDeposit({
+        tier: selectedTier,
+        method: paymentMethod,
+        ...(paymentMethod !== 'YOUPI_UPI' ? { utr } : {})
+      });
+      if (paymentMethod === 'YOUPI_UPI') {
+        if (typeof res === 'object' && res && res.checkoutUrl) {
+          setPendingYoupiUrl(res.checkoutUrl);
+          setUtr('');
+          setCheckoutOpen(false);
+          window.open(res.checkoutUrl, '_blank', 'noopener,noreferrer');
+        }
+      } else if (res) {
         setUtr('');
         setCheckoutOpen(false);
       }
@@ -477,11 +493,24 @@ export const AddBalanceView: React.FC<{
         </div>
 
         <div className="method-grid">
+          {youpi?.enabled && (
+            <button type="button" className={`method-card ${paymentMethod === 'YOUPI_UPI' ? 'is-selected' : ''}`} onClick={() => setPaymentMethod('YOUPI_UPI')}>
+              <div className="method-left">
+                <div className="method-icon">⚡</div>
+                <div>
+                  <div style={{ fontSize: 14, fontWeight: 700 }}>YouPI Instant UPI</div>
+                  <div style={{ fontSize: 12, color: 'var(--emerald-bright)' }} className="tabular">Auto QR (₹{system.usdtToInrRate}/$)</div>
+                </div>
+              </div>
+              <span className={`radio-ring ${paymentMethod === 'YOUPI_UPI' ? 'is-checked' : ''}`} />
+            </button>
+          )}
+
           <button type="button" className={`method-card ${paymentMethod === 'UPI' ? 'is-selected' : ''}`} onClick={() => setPaymentMethod('UPI')}>
             <div className="method-left">
               <div className="method-icon">₹</div>
               <div>
-                <div style={{ fontSize: 14, fontWeight: 700 }}>UPI</div>
+                <div style={{ fontSize: 14, fontWeight: 700 }}>{youpi?.enabled ? 'UPI (Manual UTR)' : 'UPI'}</div>
                 <div style={{ fontSize: 12, color: 'var(--emerald-bright)' }} className="tabular">India (₹{system.usdtToInrRate}/$)</div>
               </div>
             </div>
@@ -521,6 +550,26 @@ export const AddBalanceView: React.FC<{
         </button>
       </div>
 
+      {pendingYoupiUrl && (
+        <div className="cyber-frame glow-edge" style={{ marginBottom: 16 }}>
+          <div className="page-split-head" style={{ marginBottom: 6 }}>
+            <strong style={{ fontSize: 13, color: '#49e6a8' }}>YouPI Checkout Session Ready</strong>
+            <button type="button" className="btn-ghost" onClick={() => setPendingYoupiUrl('')}>
+              Dismiss
+            </button>
+          </div>
+          <a
+            href={pendingYoupiUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="btn-emerald"
+            style={{ width: 'auto', height: 34, padding: '0 14px', fontSize: 12, textDecoration: 'none', display: 'inline-flex', alignItems: 'center' }}
+          >
+            Open YouPI Payment Link
+          </a>
+        </div>
+      )}
+
       <div className="cyber-frame">
         <div className="page-split-head" style={{ marginBottom: 12 }}>
           <strong style={{ fontSize: 14 }}>Recent Deposits</strong>
@@ -543,7 +592,20 @@ export const AddBalanceView: React.FC<{
                     Paid ${d.payUsd.toFixed(2)} (₹{d.payableInr.toFixed(0)}) · Ref: {d.utr}
                   </div>
                 </div>
-                <span className={`status-pill ${d.status.toLowerCase()}`}>{d.status}</span>
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                  {d.status === 'PENDING' && d.checkoutUrl && (
+                    <a
+                      href={d.checkoutUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="btn-ghost"
+                      style={{ height: 28, padding: '0 10px', fontSize: 11, textDecoration: 'none' }}
+                    >
+                      Resume Pay
+                    </a>
+                  )}
+                  <span className={`status-pill ${d.status.toLowerCase()}`}>{d.status}</span>
+                </div>
               </div>
             ))}
           </div>
@@ -565,25 +627,33 @@ export const AddBalanceView: React.FC<{
               </button>
             </div>
             <div className="summary-box">
-              <div className="summary-row">
-                <span className="label">{paymentMethod === 'UPI' ? 'UPI ID:' : 'TRC20 Address:'}</span>
-                <span className="val mono-code" style={{ fontSize: 12 }}>{paymentMethod === 'UPI' ? system.upiId : system.trc20Address}</span>
-              </div>
+              {paymentMethod !== 'YOUPI_UPI' && (
+                <div className="summary-row">
+                  <span className="label">{paymentMethod === 'UPI' ? 'UPI ID:' : 'TRC20 Address:'}</span>
+                  <span className="val mono-code" style={{ fontSize: 12 }}>{paymentMethod === 'UPI' ? system.upiId : system.trc20Address}</span>
+                </div>
+              )}
               <div className="summary-row">
                 <span className="label">Pay:</span>
-                <span className="val amber tabular">{paymentMethod === 'UPI' ? `₹${payableInr.toFixed(2)}` : `$${selectedTier.payUsd.toFixed(2)} USDT`}</span>
+                <span className="val amber tabular">{paymentMethod === 'USDT (TRC20)' ? `$${selectedTier.payUsd.toFixed(2)} USDT` : `₹${payableInr.toFixed(2)}`}</span>
               </div>
               <div className="summary-row">
                 <span className="label">Credit:</span>
                 <span className="val cyan tabular">+${selectedTier.creditUsd.toFixed(2)}</span>
               </div>
             </div>
-            <div className="field-group">
-              <label className="field-label">{paymentMethod === 'UPI' ? 'UTR / Reference ID' : 'TX Hash'}</label>
-              <input type="text" className="text-input mono-code" value={utr} onChange={(e) => setUtr(e.target.value)} required minLength={4} />
-            </div>
+            {paymentMethod !== 'YOUPI_UPI' ? (
+              <div className="field-group">
+                <label className="field-label">{paymentMethod === 'UPI' ? 'UTR / Reference ID' : 'TX Hash'}</label>
+                <input type="text" className="text-input mono-code" value={utr} onChange={(e) => setUtr(e.target.value)} required minLength={4} />
+              </div>
+            ) : (
+              <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginBottom: 14 }}>
+                Proceeding opens YouPI-PG Checkout to scan &amp; settle ₹{payableInr.toFixed(2)} directly.
+              </div>
+            )}
             <button type="submit" className="btn-emerald" disabled={busy}>
-              {busy ? 'Submitting...' : 'Submit Deposit'}
+              {busy ? 'Submitting...' : paymentMethod === 'YOUPI_UPI' ? `Open YouPI Checkout (₹${payableInr.toFixed(0)})` : 'Submit Deposit'}
             </button>
           </form>
         </div>

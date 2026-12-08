@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -165,6 +166,340 @@ test('HTTP handler authentication and validation boundaries', async () => {
     })
   );
   assert.equal(r5.status, 400);
+
+  const rOrderUnauth = await routerPost(
+    new Request('https://montage.test/api/router?route=buyer/public', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'order', productId: 'sup-1', planSlot: '1 Day' })
+    })
+  );
+  assert.equal(rOrderUnauth.status, 401);
+});
+
+test('Buyer role is blocked from reseller/admin actions and can self-register cleanly', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevUrl = process.env.SUPABASE_URL;
+  const prevKey = process.env.SUPABASE_SECRET_KEY;
+
+  process.env.SUPABASE_URL = 'https://mock-sb.supabase.co';
+  process.env.SUPABASE_SECRET_KEY = 'mock-secret-key-value';
+
+  const claimedEmails = new Set();
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    const body = init?.body ? JSON.parse(String(init.body)) : null;
+    if (url.includes('/rest/v1/montage_idempotency') && init?.method === 'POST') {
+      if (claimedEmails.has(body.idem_key)) {
+        return new Response(JSON.stringify({ message: 'duplicate key value' }), { status: 409 });
+      }
+      claimedEmails.add(body.idem_key);
+      return new Response('', { status: 201 });
+    }
+    if (url.includes('/rest/v1/montage_idempotency?idem_key=eq.') && init?.method === 'DELETE') {
+      const k = decodeURIComponent(url.split('idem_key=eq.')[1]);
+      claimedEmails.delete(k);
+      return new Response(null, { status: 204 });
+    }
+    if (url.includes('/rest/v1/rpc/rpc_montage_register_buyer')) {
+      return new Response(
+        JSON.stringify({
+          success: true,
+          session_token: 'mc_sess_buyer123',
+          user: { id: 'b-1', username: 'newbuyer', email: 'b@example.com', role: 'buyer' }
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes('/rest/v1/montage_sessions')) {
+      return new Response(
+        JSON.stringify([{ account_id: 'b-1', expires_at: new Date(Date.now() + 3600000).toISOString() }]),
+        { status: 200 }
+      );
+    }
+    if (url.includes('/rest/v1/montage_accounts')) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 'b-1',
+            username: 'newbuyer',
+            email: 'b@example.com',
+            role: 'buyer',
+            balance_usd: 0,
+            uplink: 'self_signup',
+            status: 'ACTIVE',
+            permissions: {}
+          }
+        ]),
+        { status: 200 }
+      );
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  try {
+    const regRes = await routerPost(
+      new Request('https://montage.test/api/router?route=auth/register', {
+        method: 'POST',
+        body: JSON.stringify({ username: 'newbuyer', email: 'b@example.com', password: 'password123' })
+      })
+    );
+    assert.equal(regRes.status, 200);
+    const regJson = await regRes.json();
+    assert.equal(regJson.sessionToken, 'mc_sess_buyer123');
+
+    const dupEmailRes = await routerPost(
+      new Request('https://montage.test/api/router?route=auth/register', {
+        method: 'POST',
+        body: JSON.stringify({ username: 'anotheruser', email: 'B@example.com', password: 'password123' })
+      })
+    );
+    assert.equal(dupEmailRes.status, 409);
+
+    for (const route of ['keys/generate', 'deposits', 'accounts/manage']) {
+      const r = await routerPost(
+        new Request(`https://montage.test/api/router?route=${route}`, {
+          method: 'POST',
+          headers: { Authorization: 'Bearer mc_sess_buyer123' },
+          body: JSON.stringify({ type: 'create', tier: { id: 'tier-1', payUsd: 1 }, method: 'UPI', utr: '123456' })
+        })
+      );
+      assert.equal(r.status, 403, `Expected 403 for buyer calling ${route}`);
+    }
+  } finally {
+    globalThis.fetch = prevFetch;
+    restoreEnv('SUPABASE_URL', prevUrl);
+    restoreEnv('SUPABASE_SECRET_KEY', prevKey);
+  }
+});
+
+test('YouPI-PG webhook verifies HMAC-SHA256 signature and only fulfills RECONCILED orders', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevUrl = process.env.SUPABASE_URL;
+  const prevKey = process.env.SUPABASE_SECRET_KEY;
+  const prevSec = process.env.YOUPI_WEBHOOK_SECRET;
+  const prevSupUrl = process.env.SUPPLIER_API_URL;
+  const prevSupTok = process.env.SUPPLIER_API_TOKEN;
+
+  process.env.SUPABASE_URL = 'https://mock-sb.supabase.co';
+  process.env.SUPABASE_SECRET_KEY = 'mock-secret-key-value';
+  process.env.YOUPI_WEBHOOK_SECRET = 'whsec_test_montage_123';
+  process.env.SUPPLIER_API_URL = 'https://mock-supplier.example/api/v1';
+  process.env.SUPPLIER_API_TOKEN = 'mock-sup-tok';
+
+  let reviewCalledWithKey = '';
+  let supplierMintCount = 0;
+  let reviewAttemptCount = 0;
+  let orderCompleted = false;
+  const processedDeliveries = new Set();
+  const idemStore = new Map();
+
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    const method = (init?.method || 'GET').toUpperCase();
+    const body = init?.body ? JSON.parse(String(init.body)) : null;
+
+    if (url.includes('/rest/v1/montage_config?key=eq.youpi_settings') || url.includes('/rest/v1/montage_config?key=eq.supplier_settings')) {
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+    if (url.includes('/rest/v1/montage_idempotency?idem_key=eq.') && method === 'GET') {
+      const keyParam = decodeURIComponent(url.split('idem_key=eq.')[1].split('&')[0]);
+      if (processedDeliveries.has(keyParam)) {
+        return new Response(JSON.stringify([{ idem_key: keyParam }]), { status: 200 });
+      }
+      if (idemStore.has(keyParam)) {
+        return new Response(JSON.stringify([idemStore.get(keyParam)]), { status: 200 });
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+    if (url.includes('/rest/v1/montage_idempotency?idem_key=eq.') && method === 'PATCH') {
+      const keyParam = decodeURIComponent(url.split('idem_key=eq.')[1]);
+      idemStore.set(keyParam, { idem_key: keyParam, response_json: body.response_json, created_at: new Date().toISOString() });
+      return new Response(null, { status: 204 });
+    }
+    if (url.includes('/rest/v1/montage_idempotency?idem_key=eq.') && method === 'DELETE') {
+      const keyParam = decodeURIComponent(url.split('idem_key=eq.')[1]);
+      idemStore.delete(keyParam);
+      return new Response(null, { status: 204 });
+    }
+    if (url.includes('/rest/v1/montage_idempotency')) {
+      if (url.includes('on_conflict')) {
+        processedDeliveries.add(body.idem_key);
+        return new Response('', { status: 201 });
+      }
+      if (idemStore.has(body.idem_key)) {
+        return new Response(JSON.stringify({ message: 'duplicate key value' }), { status: 409 });
+      }
+      idemStore.set(body.idem_key, { idem_key: body.idem_key, response_json: body.response_json, created_at: body.created_at });
+      return new Response('', { status: 201 });
+    }
+    if (url.includes('/rest/v1/montage_buyer_orders?id=eq.MC_ORD_Y1&select=')) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 'MC_ORD_Y1',
+            product_id: 'sup-100001-alpha',
+            product_name: 'Alpha Regedit iOS',
+            plan_slot: 'WRONG_REASSIGNED_SLOT',
+            duration_id: 65,
+            supplier_cost_usd: 0.3,
+            status: orderCompleted ? 'COMPLETED' : 'PENDING',
+            license_key: orderCompleted ? reviewCalledWithKey : 'PENDING_REVIEW',
+            youpi_payment_id: 'yp-1'
+          }
+        ]),
+        { status: 200 }
+      );
+    }
+    if (url.includes('/rest/v1/montage_buyer_orders?id=eq.MC_ORD_Y1')) {
+      return new Response(null, { status: 204 });
+    }
+    if (url.includes('/rest/v1/montage_products')) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 'sup-100001-alpha',
+            name: 'Alpha Regedit iOS',
+            platform: 'iOS',
+            version: '1.0.0',
+            download_url: '',
+            status: 'ACTIVE',
+            supplier_product_id: 100001,
+            source: 'supplier',
+            variants: [
+              { id: 'dur-66', slot: 'WRONG_REASSIGNED_SLOT', days: 3, priceUsd: 2, supplierPriceUsd: 0.6, durationId: 66, stock: 5 },
+              { id: 'dur-65', slot: '1 Day', days: 1, priceUsd: 1, supplierPriceUsd: 0.3, durationId: 65, stock: 5 }
+            ]
+          }
+        ]),
+        { status: 200 }
+      );
+    }
+    if (url.endsWith('/generate_key.php')) {
+      supplierMintCount += 1;
+      assert.equal(body.duration_id, 65);
+      return new Response(JSON.stringify({ ok: true, keys: ['YOUPI-FULFILLED-KEY-88'] }), { status: 200 });
+    }
+    if (url.includes('/rest/v1/montage_accounts?role=eq.owner')) {
+      return new Response(JSON.stringify([{ username: 'mc_owner' }]), { status: 200 });
+    }
+    if (url.includes('/rest/v1/rpc/rpc_montage_review_buyer_order')) {
+      reviewAttemptCount += 1;
+      if (reviewAttemptCount === 1) {
+        return new Response(JSON.stringify({ success: false, error: 'Transient DB timeout' }), { status: 200 });
+      }
+      reviewCalledWithKey = body.p_license_key;
+      orderCompleted = true;
+      return new Response(JSON.stringify({ success: true, status: 'COMPLETED' }), { status: 200 });
+    }
+    if (url.includes('/rest/v1/montage_activities')) {
+      return new Response('', { status: 201 });
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  try {
+    const rawObserved = JSON.stringify({
+      event: 'OBSERVED_SUCCESS',
+      deliveryId: 'deliv-1',
+      paymentId: 'yp-1',
+      orderId: 'MC_ORD_Y1',
+      settlementState: 'NOT_RECONCILED',
+      utr: '429188271625'
+    });
+
+    const badSigRes = await routerPost(
+      new Request('https://montage.test/api/router?route=payments/youpi-webhook', {
+        method: 'POST',
+        headers: { 'X-Gateway-Signature': 'sha256=' + '0'.repeat(64) },
+        body: rawObserved
+      })
+    );
+    assert.equal(badSigRes.status, 401);
+
+    const obsTs = String(Date.now());
+    const obsSigV2 = crypto.createHmac('sha256', 'whsec_test_montage_123').update(`${obsTs}.${rawObserved}`).digest('hex');
+    const obsRes = await routerPost(
+      new Request('https://montage.test/api/router?route=payments/youpi-webhook', {
+        method: 'POST',
+        headers: {
+          'X-Gateway-Event': 'OBSERVED_SUCCESS',
+          'X-Gateway-Timestamp': obsTs,
+          'X-Gateway-Signature-V2': `sha256=${obsSigV2}`
+        },
+        body: rawObserved
+      })
+    );
+    assert.equal(obsRes.status, 200);
+    const obsBody = await obsRes.json();
+    assert.equal(obsBody.fulfilled, false);
+    assert.equal(reviewCalledWithKey, '');
+
+    const rawReconciled = JSON.stringify({
+      event: 'RECONCILED',
+      deliveryId: 'deliv-2',
+      paymentId: 'yp-1',
+      orderId: 'MC_ORD_Y1',
+      settlementState: 'RECONCILED',
+      utr: '429188271625'
+    });
+    const recTs = String(Date.now());
+    const recSigV2 = crypto.createHmac('sha256', 'whsec_test_montage_123').update(`${recTs}.${rawReconciled}`).digest('hex');
+    const recRes1 = await routerPost(
+      new Request('https://montage.test/api/router?route=payments/youpi-webhook', {
+        method: 'POST',
+        headers: {
+          'X-Gateway-Event': 'RECONCILED',
+          'X-Gateway-Timestamp': recTs,
+          'X-Gateway-Signature-V2': `sha256=${recSigV2}`
+        },
+        body: rawReconciled
+      })
+    );
+    assert.equal(recRes1.status, 200);
+    const recBody1 = await recRes1.json();
+    assert.equal(recBody1.fulfilled, false);
+    assert.equal(supplierMintCount, 1);
+
+    // Retry same delivery after failed DB commit: must complete via cached key WITHOUT minting a second supplier key
+    const recRes2 = await routerPost(
+      new Request('https://montage.test/api/router?route=payments/youpi-webhook', {
+        method: 'POST',
+        headers: {
+          'X-Gateway-Event': 'RECONCILED',
+          'X-Gateway-Timestamp': recTs,
+          'X-Gateway-Signature-V2': `sha256=${recSigV2}`
+        },
+        body: rawReconciled
+      })
+    );
+    assert.equal(recRes2.status, 200);
+    const recBody2 = await recRes2.json();
+    assert.equal(recBody2.fulfilled, true);
+    assert.equal(reviewCalledWithKey, 'YOUPI-FULFILLED-KEY-88');
+    assert.equal(supplierMintCount, 1);
+
+    const dupRes = await routerPost(
+      new Request('https://montage.test/api/router?route=payments/youpi-webhook', {
+        method: 'POST',
+        headers: {
+          'X-Gateway-Event': 'RECONCILED',
+          'X-Gateway-Timestamp': recTs,
+          'X-Gateway-Signature-V2': `sha256=${recSigV2}`
+        },
+        body: rawReconciled
+      })
+    );
+    assert.equal(dupRes.status, 200);
+    const dupBody = await dupRes.json();
+    assert.equal(dupBody.deduplicated, true);
+  } finally {
+    globalThis.fetch = prevFetch;
+    restoreEnv('SUPABASE_URL', prevUrl);
+    restoreEnv('SUPABASE_SECRET_KEY', prevKey);
+    restoreEnv('YOUPI_WEBHOOK_SECRET', prevSec);
+    restoreEnv('SUPPLIER_API_URL', prevSupUrl);
+    restoreEnv('SUPPLIER_API_TOKEN', prevSupTok);
+  }
 });
 
 test('Two-Phase Saga mintLicenseKeys succeeds via mocked upstream supplier and finalizes profit', async () => {

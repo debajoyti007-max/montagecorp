@@ -1,43 +1,151 @@
-import React, { useState } from 'react';
-import type { BuyerOrderRecord, ProductItem, SystemConfig } from '../types/portal.ts';
-import { BoltIcon, CloseIcon, CopyIcon, HistoryIcon, KeyIcon } from '../components/Icons.tsx';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { gsap, prefersReducedMotion, useEscapeKey } from '../utils/motion.ts';
+import type {
+  BuyerOrderRecord,
+  PendingPurchaseIntent,
+  ProductItem,
+  SystemConfig,
+  YoupiConfigPublic
+} from '../types/portal.ts';
+import { BoltIcon, CloseIcon, CopyIcon, HistoryIcon, KeyIcon, LockIcon } from '../components/Icons.tsx';
 
 export const BuyerStoreView: React.FC<{
   products: ProductItem[];
   system: SystemConfig;
+  youpi?: YoupiConfigPublic;
+  isAuthenticated: boolean;
+  userEmail?: string;
+  initialSelection?: PendingPurchaseIntent | null;
+  onConsumeInitialSelection?: () => void;
+  onRequireLogin: (intent: PendingPurchaseIntent) => void;
   onPlaceOrder: (payload: {
     productId: string;
     planSlot: string;
     buyerEmail: string;
     method: string;
-    paymentRef: string;
-  }) => Promise<BuyerOrderRecord | null>;
+    paymentRef?: string;
+  }) => Promise<{ order: BuyerOrderRecord; checkoutUrl?: string } | null>;
+  onNavigateOrders?: () => void;
   onNotify: (kind: 'success' | 'error' | 'info', msg: string) => void;
-}> = ({ products, system, onPlaceOrder, onNotify }) => {
-  const active = products.filter((p) => p.status === 'ACTIVE');
+}> = ({
+  products,
+  system,
+  youpi,
+  isAuthenticated,
+  userEmail = '',
+  initialSelection,
+  onConsumeInitialSelection,
+  onRequireLogin,
+  onPlaceOrder,
+  onNavigateOrders,
+  onNotify
+}) => {
+  const active = useMemo(() => products.filter((p) => p.status === 'ACTIVE'), [products]);
+  const [search, setSearch] = useState('');
+  const [platformFilter, setPlatformFilter] = useState<'ALL' | ProductItem['platform']>('ALL');
+  const [popupProduct, setPopupProduct] = useState<ProductItem | null>(null);
   const [selected, setSelected] = useState<{ product: ProductItem; planSlot: string; priceUsd: number } | null>(null);
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(userEmail);
   const [refId, setRefId] = useState('');
-  const [method, setMethod] = useState<'UPI' | 'USDT (TRC20)'>('UPI');
+  const [method, setMethod] = useState<'YOUPI_UPI' | 'UPI' | 'USDT (TRC20)'>(
+    youpi?.enabled ? 'YOUPI_UPI' : 'UPI'
+  );
   const [receipt, setReceipt] = useState<BuyerOrderRecord | null>(null);
+  const [checkoutUrl, setCheckoutUrl] = useState('');
   const [busy, setBusy] = useState(false);
+
+  const popupRef = useRef<HTMLDivElement | null>(null);
+  useEscapeKey(Boolean(popupProduct), () => setPopupProduct(null));
+  useEscapeKey(Boolean(selected), () => setSelected(null));
+
+  useEffect(() => {
+    if (userEmail && !email) setEmail(userEmail);
+  }, [userEmail, email]);
+
+  useEffect(() => {
+    if (!youpi?.enabled && method === 'YOUPI_UPI') {
+      setMethod('UPI');
+    } else if (youpi?.enabled && !selected) {
+      setMethod('YOUPI_UPI');
+    }
+  }, [youpi?.enabled, method, selected]);
+
+  useEffect(() => {
+    if (!isAuthenticated || !initialSelection || active.length === 0) return;
+    const prod = active.find((p) => p.id === initialSelection.productId);
+    const variant = prod?.variants.find((v) => v.slot === initialSelection.planSlot) ?? prod?.variants[0];
+    if (prod && variant) {
+      setSelected({ product: prod, planSlot: variant.slot, priceUsd: variant.priceUsd });
+      setPopupProduct(null);
+    }
+    onConsumeInitialSelection?.();
+  }, [isAuthenticated, initialSelection, active, onConsumeInitialSelection]);
+
+  useEffect(() => {
+    if (!popupProduct || !popupRef.current || prefersReducedMotion()) return;
+    const ctx = gsap.context(() => {
+      gsap.fromTo(
+        popupRef.current,
+        { opacity: 0, y: 18, scale: 0.97 },
+        { opacity: 1, y: 0, scale: 1, duration: 0.22, ease: 'power3.out' }
+      );
+    }, popupRef);
+    return () => ctx.revert();
+  }, [popupProduct]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return active.filter((p) => {
+      if (platformFilter !== 'ALL' && p.platform !== platformFilter) return false;
+      if (!q) return true;
+      return p.name.toLowerCase().includes(q) || p.platform.toLowerCase().includes(q);
+    });
+  }, [active, search, platformFilter]);
+
+  const handlePlanSelect = (prod: ProductItem, slot: string, priceUsd: number) => {
+    if (!isAuthenticated) {
+      setPopupProduct(null);
+      onRequireLogin({
+        productId: prod.id,
+        planSlot: slot,
+        summary: `${prod.name} · ${slot} ($${priceUsd.toFixed(2)})`
+      });
+      return;
+    }
+    setPopupProduct(null);
+    setSelected({ product: prod, planSlot: slot, priceUsd });
+  };
 
   const submitOrder = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selected) return;
+    if (!isAuthenticated) {
+      onRequireLogin({
+        productId: selected.product.id,
+        planSlot: selected.planSlot,
+        summary: `${selected.product.name} · ${selected.planSlot} ($${selected.priceUsd.toFixed(2)})`
+      });
+      return;
+    }
     setBusy(true);
     try {
-      const order = await onPlaceOrder({
+      const res = await onPlaceOrder({
         productId: selected.product.id,
         planSlot: selected.planSlot,
         buyerEmail: email,
         method,
-        paymentRef: refId
+        ...(method !== 'YOUPI_UPI' ? { paymentRef: refId } : {})
       });
-      if (order) {
-        setReceipt(order);
+      if (res) {
+        setReceipt(res.order);
         setSelected(null);
         setRefId('');
+        if (res.checkoutUrl) {
+          setCheckoutUrl(res.checkoutUrl);
+          window.open(res.checkoutUrl, '_blank', 'noopener,noreferrer');
+        } else {
+          setCheckoutUrl('');
+        }
       }
     } finally {
       setBusy(false);
@@ -49,7 +157,7 @@ export const BuyerStoreView: React.FC<{
       <div className="page-split-head">
         <h1 className="page-split-title">
           <BoltIcon size={18} />
-          <span>STOREFRONT</span>
+          <span>PRODUCT SHOWCASE</span>
         </h1>
         <span className="rate-pill tabular">1 USDT = ₹{system.usdtToInrRate}</span>
       </div>
@@ -59,78 +167,245 @@ export const BuyerStoreView: React.FC<{
           <div className="page-split-head" style={{ marginBottom: 8 }}>
             <strong style={{ color: receipt.key === 'PENDING_REVIEW' ? 'var(--amber)' : '#49e6a8' }}>
               {receipt.key === 'PENDING_REVIEW'
-                ? `Order Queued · ${receipt.productName}`
+                ? `Order Created · ${receipt.productName}`
                 : `Key Issued · ${receipt.productName}`}
             </strong>
-            <button
-              type="button"
-              className="btn-ghost"
-              onClick={() => {
-                const copyVal = receipt.key === 'PENDING_REVIEW' ? receipt.id : receipt.key;
-                navigator.clipboard.writeText(copyVal).catch(() => {});
-                onNotify('success', receipt.key === 'PENDING_REVIEW' ? 'Copied order ID' : 'Copied key');
-              }}
-            >
-              <CopyIcon size={13} /><span>Copy</span>
-            </button>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {checkoutUrl && (
+                <a
+                  href={checkoutUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="btn-emerald"
+                  style={{ width: 'auto', height: 30, padding: '0 12px', fontSize: 12, textDecoration: 'none' }}
+                >
+                  Open YouPI Payment Page
+                </a>
+              )}
+              {onNavigateOrders && (
+                <button type="button" className="btn-ghost" onClick={onNavigateOrders}>
+                  View My Orders
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={() => {
+                  const copyVal = receipt.key === 'PENDING_REVIEW' ? receipt.id : receipt.key;
+                  navigator.clipboard.writeText(copyVal).catch(() => {});
+                  onNotify('success', receipt.key === 'PENDING_REVIEW' ? 'Copied order ID' : 'Copied key');
+                }}
+              >
+                <CopyIcon size={13} /><span>Copy</span>
+              </button>
+            </div>
           </div>
-          <div className="mono-code" style={{ fontSize: 14, fontWeight: 700, color: '#8ee0ff' }}>
+          <div className="mono-code" style={{ fontSize: 13, fontWeight: 700, color: '#8ee0ff' }}>
             {receipt.key === 'PENDING_REVIEW'
-              ? `Order ID: ${receipt.id} · Pending Verification (Save ID to track)`
+              ? `Order ID: ${receipt.id} · ${checkoutUrl ? 'Complete UPI payment on YouPI Portal' : 'Pending Verification'}`
               : receipt.key}
           </div>
         </div>
       )}
 
-      {active.length === 0 ? (
+      <div className="cyber-frame" style={{ marginBottom: 14 }}>
+        <div className="grid-2" style={{ alignItems: 'center' }}>
+          <input
+            type="text"
+            className="text-input"
+            placeholder="Search products..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {(['ALL', 'iOS', 'Android', 'Cross-Platform', 'Desktop'] as const).map((plat) => (
+              <button
+                key={plat}
+                type="button"
+                className="btn-ghost"
+                style={{
+                  height: 36,
+                  padding: '0 10px',
+                  fontSize: 12,
+                  borderColor: platformFilter === plat ? 'var(--accent-strong)' : undefined,
+                  background: platformFilter === plat ? 'var(--accent-soft)' : undefined
+                }}
+                onClick={() => setPlatformFilter(plat)}
+              >
+                {plat === 'ALL' ? 'All' : plat}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {filtered.length === 0 ? (
         <div className="cyber-frame" style={{ textAlign: 'center', padding: 28, color: 'var(--ink-muted)' }}>
-          Catalog sync pending. Check back shortly.
+          No matching products available right now.
         </div>
       ) : (
-        <div className="kpi-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))' }}>
-          {active.map((prod) => (
-            <div key={prod.id} className="cyber-frame">
-              <div className="page-split-head" style={{ marginBottom: 10 }}>
-                <strong style={{ fontSize: 15 }}>{prod.name}</strong>
-                <span className="status-pill active">v{prod.version}</span>
-              </div>
-              <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginBottom: 12 }}>{prod.platform}</div>
-              <div className="data-list">
-                {prod.variants.map((v) => {
-                  const inStock = v.isCustom || v.stock === undefined || v.stock > 0;
-                  return (
-                    <button
-                      key={v.id}
-                      type="button"
-                      className="data-row"
-                      disabled={!inStock}
-                      style={{
-                        cursor: inStock ? 'pointer' : 'not-allowed',
-                        opacity: inStock ? 1 : 0.45,
-                        width: '100%',
-                        textAlign: 'left'
-                      }}
-                      onClick={() => inStock && setSelected({ product: prod, planSlot: v.slot, priceUsd: v.priceUsd })}
-                    >
-                      <span>
-                        <span style={{ fontSize: 13, fontWeight: 600 }}>{v.slot}</span>
-                        <span style={{ display: 'block', fontSize: 11, color: inStock ? 'var(--ink-muted)' : 'var(--amber)' }}>
-                          {v.isCustom ? 'Instant' : v.stock !== undefined ? (v.stock > 0 ? `${v.stock} in stock` : 'Out of stock') : 'Available'}
-                        </span>
-                      </span>
-                      <span className="mono-code tabular" style={{ color: 'var(--accent-strong)', fontWeight: 700 }}>
-                        ${v.priceUsd.toFixed(2)} · ₹{(v.priceUsd * system.usdtToInrRate).toFixed(0)}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
+        <div className="kpi-grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))' }}>
+          {filtered.map((prod) => {
+            const prices = prod.variants.map((v) => v.priceUsd);
+            const minPrice = prices.length > 0 ? Math.min(...prices) : 0;
+            const totalStock = prod.variants.reduce((acc, v) => acc + (v.isCustom ? 99 : (v.stock ?? 0)), 0);
+            const hasStock = prod.variants.some((v) => v.isCustom || v.stock === undefined || v.stock > 0);
+            return (
+              <button
+                key={prod.id}
+                type="button"
+                className="cyber-frame"
+                style={{
+                  textAlign: 'left',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                  width: '100%'
+                }}
+                onClick={() => setPopupProduct(prod)}
+              >
+                <div>
+                  <div className="page-split-head" style={{ marginBottom: 8 }}>
+                    <strong style={{ fontSize: 15, color: 'var(--ink)' }}>{prod.name}</strong>
+                    <span className="status-pill active">v{prod.version}</span>
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <span className="rate-pill" style={{ fontSize: 11 }}>{prod.platform}</span>
+                    <span className={`status-pill ${hasStock ? 'completed' : 'pending'}`} style={{ fontSize: 10 }}>
+                      {hasStock ? `${totalStock} ready` : 'Restocking'}
+                    </span>
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    borderTop: '1px solid var(--hairline)',
+                    paddingTop: 10
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: 10, color: 'var(--ink-muted)', textTransform: 'uppercase' }}>
+                      {prod.variants.length} plans from
+                    </div>
+                    <div className="mono-code tabular" style={{ fontSize: 14, fontWeight: 700, color: 'var(--accent-strong)' }}>
+                      ${minPrice.toFixed(2)} · ₹{(minPrice * system.usdtToInrRate).toFixed(0)}
+                    </div>
+                  </div>
+                  <span
+                    className="btn-ghost"
+                    style={{ height: 32, padding: '0 10px', fontSize: 12, borderColor: 'var(--accent-border)' }}
+                  >
+                    View Plans
+                  </span>
+                </div>
+              </button>
+            );
+          })}
         </div>
       )}
 
-      {selected && (
+      {/* Product Detail & Plans Pop-up Modal */}
+      {popupProduct && (
+        <div className="sheet-backdrop" onClick={() => setPopupProduct(null)} role="presentation">
+          <div
+            ref={popupRef}
+            className="sheet-card"
+            role="dialog"
+            aria-label={popupProduct.name}
+            style={{
+              background: '#0b111b',
+              border: '1px solid var(--accent-border)',
+              maxWidth: 520,
+              padding: 20,
+              overflowY: 'auto'
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="drawer-head" style={{ marginBottom: 12 }}>
+              <div>
+                <strong style={{ fontSize: 16, fontFamily: 'var(--font-mono)', color: '#fff' }}>
+                  {popupProduct.name}
+                </strong>
+                <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 3 }}>
+                  {popupProduct.platform} · v{popupProduct.version}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn-ghost"
+                style={{ height: 30, padding: '0 10px' }}
+                onClick={() => setPopupProduct(null)}
+              >
+                <CloseIcon size={14} />
+              </button>
+            </div>
+
+            {!isAuthenticated && (
+              <div
+                style={{
+                  fontSize: 12,
+                  color: 'var(--accent-strong)',
+                  background: 'var(--accent-soft)',
+                  border: '1px solid var(--accent-border)',
+                  borderRadius: 8,
+                  padding: '8px 12px',
+                  marginBottom: 12,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8
+                }}
+              >
+                <LockIcon size={13} />
+                <span>Select any plan below — sign in or create a buyer account to purchase.</span>
+              </div>
+            )}
+
+            <div className="data-list">
+              {popupProduct.variants.map((v) => {
+                const inStock = v.isCustom || v.stock === undefined || v.stock > 0;
+                return (
+                  <div key={v.id} className="data-row" style={{ opacity: inStock ? 1 : 0.55 }}>
+                    <div>
+                      <div style={{ fontSize: 14, fontWeight: 700 }}>{v.slot}</div>
+                      <div style={{ fontSize: 11, color: inStock ? 'var(--ink-muted)' : 'var(--amber)' }}>
+                        {v.isCustom
+                          ? 'Instant Generation'
+                          : v.stock !== undefined
+                            ? v.stock > 0
+                              ? `${v.stock} in stock`
+                              : 'Out of stock'
+                            : 'Available'}
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <span className="mono-code tabular" style={{ fontWeight: 700, color: 'var(--accent-strong)' }}>
+                        ${v.priceUsd.toFixed(2)} · ₹{(v.priceUsd * system.usdtToInrRate).toFixed(0)}
+                      </span>
+                      <button
+                        type="button"
+                        className={inStock ? 'btn-emerald' : 'btn-ghost'}
+                        disabled={!inStock}
+                        style={{ width: 'auto', height: 34, padding: '0 14px', fontSize: 12 }}
+                        onClick={() => handlePlanSelect(popupProduct, v.slot, v.priceUsd)}
+                      >
+                        {inStock ? (isAuthenticated ? 'Purchase' : 'Sign In & Buy') : 'Sold Out'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Authenticated Purchase Checkout Modal */}
+      {selected && isAuthenticated && (
         <div className="sheet-backdrop" onClick={() => setSelected(null)} role="presentation">
           <form
             className="sheet-card"
@@ -140,7 +415,7 @@ export const BuyerStoreView: React.FC<{
           >
             <div className="drawer-head" style={{ marginBottom: 12 }}>
               <strong style={{ fontFamily: 'var(--font-mono)', fontSize: 14 }}>
-                {selected.product.name} · {selected.planSlot}
+                CHECKOUT · {selected.product.name}
               </strong>
               <button type="button" className="btn-ghost" style={{ height: 28, padding: '0 8px' }} onClick={() => setSelected(null)}>
                 <CloseIcon size={14} />
@@ -148,10 +423,8 @@ export const BuyerStoreView: React.FC<{
             </div>
             <div className="summary-box">
               <div className="summary-row">
-                <span className="label">Pay To:</span>
-                <span className="val mono-code" style={{ fontSize: 12 }}>
-                  {method === 'UPI' ? system.upiId || 'Not Configured' : system.trc20Address || 'Not Configured'}
-                </span>
+                <span className="label">Plan:</span>
+                <span className="val">{selected.planSlot}</span>
               </div>
               <div className="summary-row">
                 <span className="label">Total:</span>
@@ -159,24 +432,57 @@ export const BuyerStoreView: React.FC<{
                   ${selected.priceUsd.toFixed(2)} USDT · ₹{(selected.priceUsd * system.usdtToInrRate).toFixed(0)}
                 </span>
               </div>
+              {method !== 'YOUPI_UPI' && (
+                <div className="summary-row">
+                  <span className="label">Pay To:</span>
+                  <span className="val mono-code" style={{ fontSize: 12 }}>
+                    {method === 'UPI' ? system.upiId || 'Not Configured' : system.trc20Address || 'Not Configured'}
+                  </span>
+                </div>
+              )}
             </div>
+
             <div className="field-group">
-              <label className="field-label">EMAIL</label>
+              <label className="field-label">DELIVERY EMAIL</label>
               <input type="email" className="text-input" value={email} onChange={(e) => setEmail(e.target.value)} required />
             </div>
+
             <div className="field-group">
-              <label className="field-label">METHOD</label>
-              <select className="text-input" value={method} onChange={(e) => setMethod(e.target.value as 'UPI' | 'USDT (TRC20)')}>
-                <option value="UPI">UPI</option>
+              <label className="field-label">PAYMENT METHOD</label>
+              <select
+                className="text-input"
+                value={method}
+                onChange={(e) => setMethod(e.target.value as 'YOUPI_UPI' | 'UPI' | 'USDT (TRC20)')}
+              >
+                {youpi?.enabled && <option value="YOUPI_UPI">YouPI Automated UPI QR (Instant Gateway)</option>}
+                <option value="UPI">UPI (Manual UTR Verification)</option>
                 <option value="USDT (TRC20)">USDT (TRC20)</option>
               </select>
             </div>
-            <div className="field-group">
-              <label className="field-label">PAYMENT REFERENCE / UTR</label>
-              <input className="text-input mono-code" value={refId} onChange={(e) => setRefId(e.target.value)} required minLength={4} />
-            </div>
+
+            {method !== 'YOUPI_UPI' ? (
+              <div className="field-group">
+                <label className="field-label">PAYMENT REFERENCE / UTR</label>
+                <input
+                  className="text-input mono-code"
+                  value={refId}
+                  onChange={(e) => setRefId(e.target.value)}
+                  required
+                  minLength={4}
+                />
+              </div>
+            ) : (
+              <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginBottom: 14 }}>
+                You will be redirected to YouPI-PG Checkout to scan the live UPI QR for ₹{(selected.priceUsd * system.usdtToInrRate).toFixed(0)}.
+              </div>
+            )}
+
             <button type="submit" className="btn-emerald" disabled={busy}>
-              {busy ? 'Submitting Order...' : 'Submit Payment Reference'}
+              {busy
+                ? 'Preparing Checkout...'
+                : method === 'YOUPI_UPI'
+                  ? `Pay ₹${(selected.priceUsd * system.usdtToInrRate).toFixed(0)} via YouPI UPI`
+                  : 'Submit Payment Reference'}
             </button>
           </form>
         </div>
@@ -283,12 +589,14 @@ export const BuyerVerifyView: React.FC<{
 export const BuyerOrdersView: React.FC<{
   orders: BuyerOrderRecord[];
   products: ProductItem[];
+  onSyncYoupiOrder?: (orderId: string) => Promise<void>;
   onTrackOrder: (orderId: string, buyerEmail: string) => Promise<BuyerOrderRecord | null>;
   onNotify: (kind: 'success' | 'error' | 'info', msg: string) => void;
-}> = ({ orders, products, onTrackOrder, onNotify }) => {
+}> = ({ orders, products, onSyncYoupiOrder, onTrackOrder, onNotify }) => {
   const [orderId, setOrderId] = useState('');
   const [buyerEmail, setBuyerEmail] = useState('');
   const [tracked, setTracked] = useState<BuyerOrderRecord | null>(null);
+  const [syncingId, setSyncingId] = useState('');
   const [busy, setBusy] = useState(false);
 
   const handleTrack = async (e: React.FormEvent) => {
@@ -307,12 +615,86 @@ export const BuyerOrdersView: React.FC<{
       <div className="page-split-head">
         <h1 className="page-split-title">
           <HistoryIcon size={18} />
-          <span>ORDERS &amp; DOWNLOADS</span>
+          <span>MY ORDERS &amp; KEYS</span>
         </h1>
       </div>
 
+      <div className="cyber-frame" style={{ marginBottom: 14 }}>
+        <strong style={{ fontSize: 13, display: 'block', marginBottom: 10 }}>My Purchases</strong>
+        {orders.length === 0 ? (
+          <div style={{ textAlign: 'center', padding: 18, fontSize: 13, color: 'var(--ink-dim)' }}>
+            No purchases on this account yet.
+          </div>
+        ) : (
+          <div className="data-list">
+            {orders.map((o) => (
+              <div key={o.id} className="data-row">
+                <div>
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <strong className="mono-code">{o.id}</strong>
+                    <span className={`status-pill ${o.status.toLowerCase()}`}>{o.status}</span>
+                    {o.youpiStatus && (
+                      <span className="rate-pill" style={{ fontSize: 10 }}>YouPI: {o.youpiStatus}</span>
+                    )}
+                  </div>
+                  <div className="mono-code" style={{ fontWeight: 700, color: '#8ee0ff', marginTop: 4 }}>
+                    {o.key}
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 2 }}>
+                    {o.productName} · {o.planDuration} · {o.method} · ${o.amountUsd.toFixed(2)} (₹{o.amountInr.toFixed(0)})
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {o.status === 'PENDING' && o.checkoutUrl && (
+                    <a
+                      href={o.checkoutUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="btn-emerald"
+                      style={{ width: 'auto', height: 32, padding: '0 12px', fontSize: 12, textDecoration: 'none', display: 'inline-flex', alignItems: 'center' }}
+                    >
+                      Resume Payment
+                    </a>
+                  )}
+                  {o.status === 'PENDING' && o.youpiPaymentId && onSyncYoupiOrder && (
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      disabled={syncingId === o.id}
+                      onClick={async () => {
+                        setSyncingId(o.id);
+                        try {
+                          await onSyncYoupiOrder(o.id);
+                        } finally {
+                          setSyncingId('');
+                        }
+                      }}
+                    >
+                      {syncingId === o.id ? 'Syncing...' : 'Sync Payment'}
+                    </button>
+                  )}
+                  {o.status === 'COMPLETED' && (
+                    <button
+                      type="button"
+                      className="btn-emerald"
+                      style={{ width: 'auto', height: 32, padding: '0 12px', fontSize: 12 }}
+                      onClick={() => {
+                        navigator.clipboard.writeText(o.key).catch(() => {});
+                        onNotify('success', 'Copied license key');
+                      }}
+                    >
+                      Copy Key
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
       <form className="cyber-frame glow-edge" style={{ marginBottom: 14 }} onSubmit={handleTrack}>
-        <strong style={{ fontSize: 13, display: 'block', marginBottom: 10 }}>Track Order &amp; Claim License Key</strong>
+        <strong style={{ fontSize: 13, display: 'block', marginBottom: 10 }}>Lookup Any Order ID</strong>
         <div className="grid-2" style={{ marginBottom: 10 }}>
           <input
             type="text"
@@ -372,7 +754,7 @@ export const BuyerOrdersView: React.FC<{
         )}
       </form>
 
-      <div className="cyber-frame" style={{ marginBottom: 14 }}>
+      <div className="cyber-frame">
         <strong style={{ fontSize: 13, display: 'block', marginBottom: 10 }}>Client Downloads</strong>
         <div className="data-list">
           {products.filter((p) => p.status === 'ACTIVE').map((p) => (
@@ -386,31 +768,12 @@ export const BuyerOrdersView: React.FC<{
                   Download
                 </a>
               ) : (
-                <span style={{ fontSize: 12, color: 'var(--ink-dim)' }}>Contact Seller</span>
+                <span style={{ fontSize: 12, color: 'var(--ink-dim)' }}>Contact Support</span>
               )}
             </div>
           ))}
         </div>
       </div>
-
-      {orders.length > 0 && (
-        <div className="cyber-frame">
-          <strong style={{ fontSize: 13, display: 'block', marginBottom: 10 }}>Recent Orders</strong>
-          <div className="data-list">
-            {orders.map((o) => (
-              <div key={o.id} className="data-row">
-                <div>
-                  <div className="mono-code" style={{ fontWeight: 700, color: '#8ee0ff' }}>{o.key}</div>
-                  <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-                    {o.id} · {o.productName} · {o.planDuration} · {o.status}
-                  </div>
-                </div>
-                <span className="mono-code tabular">${o.amountUsd.toFixed(2)}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
     </div>
   );
 };

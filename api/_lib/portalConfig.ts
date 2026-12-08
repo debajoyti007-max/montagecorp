@@ -45,6 +45,18 @@ export interface SupplierConfigPublic {
   lastSyncedAt: string;
 }
 
+export interface YoupiConfigPublic {
+  enabled: boolean;
+  apiUrl: string;
+  merchantId: string;
+  hasMerchantKey: boolean;
+  maskedMerchantKey: string;
+  hasWebhookSecret: boolean;
+  maskedWebhookSecret: string;
+  paymentMethod: 'UPI' | 'MANUAL_UPI';
+  autoFulfillOnObserved: boolean;
+}
+
 export interface DepositTier {
   id: string;
   payUsd: number;
@@ -75,6 +87,7 @@ export interface SystemConfig {
 
 export interface BuyerOrderRecord {
   id: string;
+  buyerUsername?: string;
   buyerEmail: string;
   key: string;
   productName: string;
@@ -84,6 +97,11 @@ export interface BuyerOrderRecord {
   supplierCostUsd?: number;
   amountInr: number;
   method: string;
+  paymentRef?: string;
+  youpiPaymentId?: string;
+  youpiStatus?: string;
+  settlementState?: string;
+  checkoutUrl?: string;
   status: 'PENDING' | 'COMPLETED' | 'REJECTED';
   createdAt: string;
 }
@@ -163,13 +181,28 @@ export function mapPermissionsFromDb(
   raw: Record<string, unknown> | null | undefined,
   role: string
 ): AccountPermissions {
-  if (role.trim().toLowerCase() === 'owner') {
+  const normRole = role.trim().toLowerCase();
+  if (normRole === 'owner') {
     return { ...OWNER_PERMISSIONS };
+  }
+  if (normRole === 'buyer') {
+    return {
+      generateKeys: false,
+      keyHistory: false,
+      transactions: false,
+      telegramBot: false,
+      addBalance: false,
+      deposits: false,
+      subResellers: false,
+      deviceReset: false,
+      resetKeys: false,
+      apiAccess: false
+    };
   }
   const src = raw && typeof raw === 'object' ? raw : {};
   const bool = (key: keyof AccountPermissions, fallback: boolean): boolean =>
     typeof src[key] === 'boolean' ? (src[key] as boolean) : fallback;
-  const isAdmin = role.trim().toLowerCase() === 'admin';
+  const isAdmin = normRole === 'admin';
   return {
     generateKeys: bool('generateKeys', true),
     keyHistory: bool('keyHistory', true),

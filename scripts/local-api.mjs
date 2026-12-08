@@ -28,6 +28,7 @@ loadEnvLocal();
 const ROUTE_MAP = new Map([
   ['/api/auth/login', 'router.js'],
   ['/api/auth/logout', 'router.js'],
+  ['/api/auth/register', 'router.js'],
   ['/api/auth/setup-owner', 'router.js'],
   ['/api/portal/state', 'router.js'],
   ['/api/portal/settings', 'router.js'],
@@ -40,7 +41,8 @@ const ROUTE_MAP = new Map([
   ['/api/deposits', 'router.js'],
   ['/api/accounts/manage', 'router.js'],
   ['/api/admin/action', 'router.js'],
-  ['/api/buyer/public', 'router.js']
+  ['/api/buyer/public', 'router.js'],
+  ['/api/payments/youpi-webhook', 'router.js']
 ]);
 
 const server = http.createServer(async (req, res) => {

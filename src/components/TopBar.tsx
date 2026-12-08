@@ -7,10 +7,12 @@ import { BellIcon, MenuIcon, PaletteIcon, WalletIcon } from './Icons.tsx';
 interface TopBarProps {
   roleView: PortalRole;
   actualRole?: PortalRole;
+  username?: string;
   balanceUsd: number;
   activeTheme: ThemeId;
   alerts: { id: string; title: string; detail: string }[];
   onNavigate: (page: NavPage) => void;
+  onRequireLogin: () => void;
   onSelectTheme: (theme: ThemeId) => void;
   onOpenMenu: () => void;
 }
@@ -18,10 +20,12 @@ interface TopBarProps {
 export const TopBar: React.FC<TopBarProps> = ({
   roleView,
   actualRole,
+  username,
   balanceUsd,
   activeTheme,
   alerts,
   onNavigate,
+  onRequireLogin,
   onSelectTheme,
   onOpenMenu
 }) => {
@@ -73,9 +77,13 @@ export const TopBar: React.FC<TopBarProps> = ({
           <span>MONTAGE</span>
         </button>
 
-        {roleView === 'buyer' || !actualRole ? (
+        {!actualRole ? (
           <button type="button" className="wallet-pill" onClick={() => onNavigate('buyer-store')}>
-            <span>BUYER</span>
+            <span>STORE</span>
+          </button>
+        ) : roleView === 'buyer' ? (
+          <button type="button" className="wallet-pill" onClick={() => onNavigate('buyer-orders')}>
+            <span>@{username || 'BUYER'}</span>
           </button>
         ) : roleView === 'owner' || roleView === 'admin' ? (
           <button type="button" className="wallet-pill" onClick={() => onNavigate('admin-overview')}>
@@ -90,14 +98,27 @@ export const TopBar: React.FC<TopBarProps> = ({
       </div>
 
       <div className="topbar-right">
-        <button
-          type="button"
-          className={`icon-square-btn ${openPopover === 'notifications' ? 'is-active' : ''}`}
-          aria-label="Alerts"
-          onClick={() => setOpenPopover((p) => (p === 'notifications' ? 'none' : 'notifications'))}
-        >
-          <BellIcon />
-        </button>
+        {!actualRole && (
+          <button
+            type="button"
+            className="btn-emerald"
+            style={{ width: 'auto', height: 34, padding: '0 12px', fontSize: 12 }}
+            onClick={onRequireLogin}
+          >
+            Sign In
+          </button>
+        )}
+
+        {actualRole && actualRole !== 'buyer' && (
+          <button
+            type="button"
+            className={`icon-square-btn ${openPopover === 'notifications' ? 'is-active' : ''}`}
+            aria-label="Alerts"
+            onClick={() => setOpenPopover((p) => (p === 'notifications' ? 'none' : 'notifications'))}
+          >
+            <BellIcon />
+          </button>
+        )}
 
         <button
           type="button"

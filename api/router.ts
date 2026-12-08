@@ -3,11 +3,13 @@ import { POST as accountsManagePost } from './_routes/accounts/manage.js';
 import { POST as adminActionPost } from './_routes/admin/action.js';
 import { POST as authLoginPost } from './_routes/auth/login.js';
 import { POST as authLogoutPost } from './_routes/auth/logout.js';
+import { POST as authRegisterPost } from './_routes/auth/register.js';
 import { POST as authSetupOwnerPost } from './_routes/auth/setup-owner.js';
 import { POST as buyerPublicPost } from './_routes/buyer/public.js';
 import { POST as depositsPost } from './_routes/deposits.js';
 import { POST as keysActionPost } from './_routes/keys/action.js';
 import { POST as keysGeneratePost } from './_routes/keys/generate.js';
+import { POST as youpiWebhookPost } from './_routes/payments/youpi-webhook.js';
 import { POST as portalSettingsPost } from './_routes/portal/settings.js';
 import { GET as portalStateGet } from './_routes/portal/state.js';
 import { GET as v1CatalogGet } from './_routes/v1/catalog.js';
@@ -22,6 +24,7 @@ const GET_ROUTES = new Map<string, RouteHandler>([
 const POST_ROUTES = new Map<string, RouteHandler>([
   ['auth/login', authLoginPost],
   ['auth/logout', authLogoutPost],
+  ['auth/register', authRegisterPost],
   ['auth/setup-owner', authSetupOwnerPost],
   ['portal/settings', portalSettingsPost],
   ['keys/generate', keysGeneratePost],
@@ -29,7 +32,8 @@ const POST_ROUTES = new Map<string, RouteHandler>([
   ['deposits', depositsPost],
   ['accounts/manage', accountsManagePost],
   ['admin/action', adminActionPost],
-  ['buyer/public', buyerPublicPost]
+  ['buyer/public', buyerPublicPost],
+  ['payments/youpi-webhook', youpiWebhookPost]
 ]);
 
 function resolveRouteKey(request: Request): string {

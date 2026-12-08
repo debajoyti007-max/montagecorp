@@ -13,6 +13,10 @@ export async function POST(request: Request): Promise<Response> {
       return errorResponse('Unauthorized: Please sign in again.', 401);
     }
 
+    if (actor.role === 'buyer') {
+      return errorResponse('Forbidden: Buyer accounts must purchase licenses through Storefront checkout.', 403);
+    }
+
     const body = await readJsonBody<{
       productId?: string;
       planSlot?: string;

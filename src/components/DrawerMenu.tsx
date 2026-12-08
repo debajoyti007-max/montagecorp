@@ -26,6 +26,7 @@ interface DrawerMenuProps {
   pendingDepositsCount: number;
   onSelectPage: (page: NavPage) => void;
   onSwitchRoleView: (role: PortalRole) => void;
+  onRequireLogin: () => void;
   onClose: () => void;
   onLogout: () => void;
 }
@@ -40,6 +41,7 @@ export const DrawerMenu: React.FC<DrawerMenuProps> = ({
   pendingDepositsCount,
   onSelectPage,
   onSwitchRoleView,
+  onRequireLogin,
   onClose,
   onLogout
 }) => {
@@ -92,9 +94,9 @@ export const DrawerMenu: React.FC<DrawerMenuProps> = ({
   ];
 
   const buyerItems: { id: NavPage; label: string; icon: React.ReactNode; show: boolean }[] = [
-    { id: 'buyer-store', label: 'Storefront', icon: <BoltIcon />, show: true },
+    { id: 'buyer-store', label: 'Storefront Showcase', icon: <BoltIcon />, show: true },
     { id: 'buyer-verify', label: 'Verify & Reset Key', icon: <KeyIcon />, show: true },
-    { id: 'buyer-orders', label: 'Orders & Downloads', icon: <HistoryIcon />, show: true }
+    { id: 'buyer-orders', label: isAuthenticated ? 'My Orders & Keys' : 'Track Order (Login)', icon: <HistoryIcon />, show: true }
   ];
 
   const activeList =
@@ -110,7 +112,7 @@ export const DrawerMenu: React.FC<DrawerMenuProps> = ({
         { id: 'reseller', label: 'Seller' },
         { id: 'buyer', label: 'Buyer' }
       ]
-    : isAuthenticated
+    : isAuthenticated && actualRole === 'reseller'
       ? [
           { id: 'reseller', label: 'Seller' },
           { id: 'buyer', label: 'Buyer' }
@@ -118,6 +120,11 @@ export const DrawerMenu: React.FC<DrawerMenuProps> = ({
       : [{ id: 'buyer', label: 'Buyer' }];
 
   const choose = (page: NavPage) => {
+    if (!isAuthenticated && page === 'buyer-orders') {
+      onClose();
+      onRequireLogin();
+      return;
+    }
     onSelectPage(page);
     onClose();
   };
@@ -210,11 +217,11 @@ export const DrawerMenu: React.FC<DrawerMenuProps> = ({
               className="drawer-item"
               onClick={() => {
                 onClose();
-                onLogout();
+                onRequireLogin();
               }}
             >
               <ShieldIcon />
-              <span>Seller / Admin Sign In</span>
+              <span>Sign In / Create Account</span>
             </button>
           )}
         </nav>

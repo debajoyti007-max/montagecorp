@@ -19,6 +19,7 @@ import {
   sbFetch,
   type DbAccountRow
 } from '../../_lib/supabase.js';
+import { loadYoupiSettings } from '../../_lib/youpi.js';
 
 interface DbLicenseRow {
   id: string;
@@ -67,6 +68,7 @@ interface DbDepositRow {
 
 interface DbBuyerOrderRow {
   id: string;
+  buyer_username?: string;
   buyer_email: string;
   product_name: string;
   plan_slot: string;
@@ -75,6 +77,10 @@ interface DbBuyerOrderRow {
   supplier_cost_usd?: number | string;
   amount_inr: number | string;
   method: string;
+  payment_ref?: string;
+  youpi_payment_id?: string;
+  youpi_status?: string;
+  settlement_state?: string;
   status: string;
   license_key: string;
   created_at: string;
@@ -82,11 +88,12 @@ interface DbBuyerOrderRow {
 
 export async function GET(request: Request): Promise<Response> {
   try {
-    const [products, system, actor, ownerRows] = await Promise.all([
+    const [products, system, actor, ownerRows, youpiSettings] = await Promise.all([
       loadProducts(),
       loadSystemConfig(),
       resolveSessionAccount(request),
-      sbFetch<{ id: string }[]>('/rest/v1/montage_accounts?role=eq.owner&select=id&limit=1')
+      sbFetch<{ id: string }[]>('/rest/v1/montage_accounts?role=eq.owner&select=id&limit=1'),
+      loadYoupiSettings()
     ]);
 
     const origin = getOriginFromRequest(request);
@@ -95,6 +102,17 @@ export async function GET(request: Request): Promise<Response> {
       apiBaseUrl: system.apiBaseUrl || (origin ? `${origin}/api/v1` : '')
     };
     const needsOwnerSetup = (!ownerRows || ownerRows.length === 0) && Boolean(process.env.MONTAGE_SETUP_KEY?.trim());
+    const safeYoupiPublic = {
+      enabled: youpiSettings.publicConfig.enabled,
+      apiUrl: '',
+      merchantId: '',
+      hasMerchantKey: youpiSettings.publicConfig.hasMerchantKey,
+      maskedMerchantKey: '',
+      hasWebhookSecret: youpiSettings.publicConfig.hasWebhookSecret,
+      maskedWebhookSecret: '',
+      paymentMethod: youpiSettings.publicConfig.paymentMethod,
+      autoFulfillOnObserved: false
+    };
 
     if (!actor) {
       const publicProducts = stripSupplierMarginsForPublic(products.filter((p) => p.status !== 'INACTIVE'));
@@ -110,6 +128,107 @@ export async function GET(request: Request): Promise<Response> {
         buyerOrders: [],
         shopBot: { ...DEFAULT_SHOP_BOT },
         system: hydratedSystem,
+        youpi: safeYoupiPublic,
+        depositTiers: DEPOSIT_TIERS
+      });
+    }
+
+    // Strict Buyer Portal payload — isolated from seller/admin finances and wholesale data
+    if (actor.role === 'buyer') {
+      const buyerRows = await sbFetch<DbBuyerOrderRow[]>(
+        `/rest/v1/montage_buyer_orders?buyer_username=ilike.${encodeURIComponent(actor.username)}&select=id,buyer_username,buyer_email,product_name,plan_slot,amount_usd,amount_inr,method,youpi_payment_id,youpi_status,settlement_state,status,license_key,created_at&order=created_at.desc&limit=300`
+      );
+
+      const pendingCheckoutKeys = (buyerRows ?? [])
+        .filter((o) => o.status === 'PENDING' && o.youpi_payment_id)
+        .map((o) => `youpi_checkout:${o.id}`);
+
+      const ownedKeys = (buyerRows ?? [])
+        .filter((o) => o.status === 'COMPLETED' && o.license_key && o.license_key !== 'PENDING_REVIEW')
+        .map((o) => o.license_key);
+
+      const [ownedLicenseRows, checkoutLinkRows] = await Promise.all([
+        ownedKeys.length > 0
+          ? sbFetch<DbLicenseRow[]>(
+              `/rest/v1/montage_licenses?license_key=in.(${ownedKeys.map((k) => `"${k.replace(/"/g, '')}"`).join(',')})&select=id,license_key,product_id,product_name,plan_duration,creator_username,devices_used,devices_max,device_hwid,status,expires_at,created_at,is_paused`
+            )
+          : Promise.resolve([]),
+        pendingCheckoutKeys.length > 0
+          ? sbFetch<{ idem_key: string; response_json?: { checkoutUrl?: string } }[]>(
+              `/rest/v1/montage_idempotency?idem_key=in.(${pendingCheckoutKeys.map((k) => `"${k.replace(/"/g, '')}"`).join(',')})&select=idem_key,response_json`
+            )
+          : Promise.resolve([])
+      ]);
+
+      const checkoutUrlMap = new Map<string, string>();
+      for (const row of checkoutLinkRows ?? []) {
+        if (row.response_json?.checkoutUrl) {
+          checkoutUrlMap.set(row.idem_key.replace(/^youpi_checkout:/, ''), row.response_json.checkoutUrl);
+        }
+      }
+
+      const myOrders = (buyerRows ?? []).map((o) => ({
+        id: o.id,
+        buyerUsername: o.buyer_username || actor.username,
+        buyerEmail: o.buyer_email,
+        key: o.license_key,
+        productName: o.product_name,
+        planDuration: o.plan_slot,
+        amountUsd: roundMoney(Number(o.amount_usd) || 0),
+        amountInr: roundMoney(Number(o.amount_inr) || 0),
+        method: o.method,
+        youpiPaymentId: o.youpi_payment_id || '',
+        youpiStatus: o.youpi_status || '',
+        settlementState: o.settlement_state || '',
+        ...(o.status === 'PENDING' && checkoutUrlMap.has(o.id) ? { checkoutUrl: checkoutUrlMap.get(o.id) } : {}),
+        status: o.status as 'PENDING' | 'COMPLETED' | 'REJECTED',
+        createdAt: o.created_at
+      }));
+
+      const myKeys = (ownedLicenseRows ?? []).map((lic) => ({
+        id: lic.id,
+        key: lic.license_key,
+        productName: lic.product_name,
+        planDuration: lic.plan_duration,
+        creatorUsername: 'storefront',
+        devicesUsed: Number(lic.devices_used) || 0,
+        devicesMax: Number(lic.devices_max) || 1,
+        deviceHwid: lic.device_hwid ?? '',
+        status: (lic.status === 'BANNED' ? 'BANNED' : lic.is_paused ? 'PAUSED' : lic.status) as
+          | 'WAITING'
+          | 'ACTIVE'
+          | 'PAUSED'
+          | 'EXPIRED'
+          | 'BANNED',
+        expiresAt: lic.expires_at ?? null,
+        createdAt: lic.created_at
+      }));
+
+      return jsonResponse({
+        user: {
+          id: actor.id,
+          username: actor.username,
+          email: actor.email,
+          role: actor.role,
+          balanceUsd: 0,
+          uplink: actor.uplink,
+          status: actor.status,
+          permissions: actor.permissions,
+          discountPercent: 0,
+          allowedProducts: [],
+          apiKey: ''
+        },
+        roleView: 'buyer',
+        needsOwnerSetup: false,
+        products: stripSupplierMarginsForPublic(products.filter((p) => p.status !== 'INACTIVE')),
+        keys: myKeys,
+        activities: [],
+        deposits: [],
+        accounts: [],
+        buyerOrders: myOrders,
+        shopBot: { ...DEFAULT_SHOP_BOT },
+        system: hydratedSystem,
+        youpi: safeYoupiPublic,
         depositTiers: DEPOSIT_TIERS
       });
     }
@@ -133,7 +252,7 @@ export async function GET(request: Request): Promise<Response> {
         ),
         isPrivileged
           ? sbFetch<DbBuyerOrderRow[]>(
-              '/rest/v1/montage_buyer_orders?select=id,buyer_email,product_name,plan_slot,duration_id,amount_usd,supplier_cost_usd,amount_inr,method,status,license_key,created_at&order=created_at.desc&limit=200'
+              '/rest/v1/montage_buyer_orders?select=id,buyer_username,buyer_email,product_name,plan_slot,duration_id,amount_usd,supplier_cost_usd,amount_inr,method,payment_ref,youpi_payment_id,youpi_status,settlement_state,status,license_key,created_at&order=created_at.desc&limit=200'
             )
           : Promise.resolve([]),
         isPrivileged || actor.permissions.telegramBot
@@ -235,6 +354,22 @@ export async function GET(request: Request): Promise<Response> {
             }))
         : [];
 
+    const pendingDepositKeys = (allDeposits ?? [])
+      .filter((d) => d.status === 'PENDING' && d.payment_id.startsWith('MC_DEP_'))
+      .map((d) => `youpi_checkout:${d.payment_id}`);
+
+    const depositCheckoutMap = new Map<string, string>();
+    if (pendingDepositKeys.length > 0) {
+      const depCheckoutRows = await sbFetch<{ idem_key: string; response_json?: { checkoutUrl?: string } }[]>(
+        `/rest/v1/montage_idempotency?idem_key=in.(${pendingDepositKeys.map((k) => `"${k.replace(/"/g, '')}"`).join(',')})&select=idem_key,response_json`
+      ).catch(() => []);
+      for (const row of depCheckoutRows ?? []) {
+        if (row.response_json?.checkoutUrl) {
+          depositCheckoutMap.set(row.idem_key.replace(/^youpi_checkout:/, ''), row.response_json.checkoutUrl);
+        }
+      }
+    }
+
     const visibleDeposits =
       isPrivileged || actor.permissions.deposits || actor.permissions.addBalance
         ? allDeposits
@@ -253,6 +388,9 @@ export async function GET(request: Request): Promise<Response> {
               payableInr: roundMoney(Number(d.payable_inr) || 0),
               method: d.method,
               utr: d.utr,
+              ...(d.status === 'PENDING' && depositCheckoutMap.has(d.payment_id)
+                ? { checkoutUrl: depositCheckoutMap.get(d.payment_id) }
+                : {}),
               status: d.status as 'PENDING' | 'COMPLETED' | 'REJECTED',
               createdAt: d.created_at
             }))
@@ -260,6 +398,7 @@ export async function GET(request: Request): Promise<Response> {
 
     const buyerOrders = (allOrders ?? []).map((o) => ({
       id: o.id,
+      buyerUsername: o.buyer_username || '',
       buyerEmail: o.buyer_email,
       key: o.license_key,
       productName: o.product_name,
@@ -269,6 +408,10 @@ export async function GET(request: Request): Promise<Response> {
       supplierCostUsd: roundMoney(Number(o.supplier_cost_usd) || 0),
       amountInr: roundMoney(Number(o.amount_inr) || 0),
       method: o.method,
+      paymentRef: o.payment_ref || '',
+      youpiPaymentId: o.youpi_payment_id || '',
+      youpiStatus: o.youpi_status || '',
+      settlementState: o.settlement_state || '',
       status: o.status as 'PENDING' | 'COMPLETED' | 'REJECTED',
       createdAt: o.created_at
     }));
@@ -308,6 +451,8 @@ export async function GET(request: Request): Promise<Response> {
             }
           : undefined;
 
+    const youpiPublic = isOwner ? youpiSettings.publicConfig : safeYoupiPublic;
+
     return jsonResponse({
       user: {
         id: actor.id,
@@ -332,6 +477,7 @@ export async function GET(request: Request): Promise<Response> {
       buyerOrders,
       shopBot,
       system: hydratedSystem,
+      youpi: youpiPublic,
       ...(supplierPublic ? { supplier: supplierPublic } : {}),
       ...(financeSummary ? { financeSummary } : {}),
       depositTiers: DEPOSIT_TIERS
