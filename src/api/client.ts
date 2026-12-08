@@ -1,0 +1,242 @@
+import type {
+  AccountPermissions,
+  BuyerOrderRecord,
+  DepositTier,
+  PortalBootstrapPayload,
+  PortalRole,
+  ProductItem,
+  ShopBotConfig,
+  SystemConfig
+} from '../types/portal.ts';
+
+const TOKEN_STORAGE_KEY = 'montage_session_token_v1';
+
+export function getSessionToken(): string {
+  try {
+    return window.localStorage.getItem(TOKEN_STORAGE_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function setSessionToken(token: string): void {
+  try {
+    if (token) {
+      window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    } else {
+      window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const token = getSessionToken();
+  const headers = new Headers(init.headers);
+  if (!headers.has('Content-Type') && init.body) {
+    headers.set('Content-Type', 'application/json');
+  }
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+
+  const res = await fetch(path, { ...init, headers });
+  const text = await res.text();
+  let json: Record<string, unknown> = {};
+  try {
+    json = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+  } catch {
+    throw new Error(`HTTP ${res.status}`);
+  }
+
+  if (!res.ok || json.success === false) {
+    const msg =
+      typeof json.error === 'string'
+        ? json.error
+        : typeof json.message === 'string'
+          ? json.message
+          : `Request failed (${res.status})`;
+    throw new Error(msg);
+  }
+  return json as T;
+}
+
+export const portalApi = {
+  fetchBootstrap(): Promise<PortalBootstrapPayload> {
+    return apiRequest<PortalBootstrapPayload>('/api/portal/state');
+  },
+
+  async login(username: string, password: string): Promise<{ sessionToken: string; role: PortalRole }> {
+    const res = await apiRequest<{ sessionToken: string; user: { role: PortalRole } }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password })
+    });
+    setSessionToken(res.sessionToken);
+    return { sessionToken: res.sessionToken, role: res.user.role };
+  },
+
+  async logout(): Promise<void> {
+    try {
+      await apiRequest('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // Clear local session regardless
+    } finally {
+      setSessionToken('');
+    }
+  },
+
+  generateKeys(payload: {
+    productId: string;
+    planSlot: string;
+    quantity: number;
+    devicesMax: number;
+    prefix: string;
+    idempotencyKey?: string;
+  }): Promise<{ keys: string[]; totalCost: number; remainingBalance: number }> {
+    return apiRequest('/api/keys/generate', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  keyAction(payload: {
+    action: 'pause' | 'reset_hwid' | 'ban' | 'unban' | 'delete';
+    licenseKey: string;
+  }): Promise<{ success: boolean }> {
+    return apiRequest('/api/keys/action', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  submitDeposit(payload: {
+    tier: DepositTier;
+    method: string;
+    utr: string;
+  }): Promise<{ success: boolean }> {
+    return apiRequest('/api/deposits', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  reviewDeposit(payload: {
+    depositId: string;
+    decision: 'COMPLETED' | 'REJECTED';
+  }): Promise<{ success: boolean }> {
+    return apiRequest('/api/admin/action', {
+      method: 'POST',
+      body: JSON.stringify({ type: 'review_deposit', ...payload })
+    });
+  },
+
+  createAccount(payload: {
+    username: string;
+    email: string;
+    password: string;
+    role: 'reseller' | 'admin';
+    initialBalance: number;
+    permissions: AccountPermissions;
+  }): Promise<{ success: boolean }> {
+    return apiRequest('/api/accounts/manage', {
+      method: 'POST',
+      body: JSON.stringify({ type: 'create', ...payload })
+    });
+  },
+
+  updateAccountPermissions(targetUsername: string, permissions: AccountPermissions): Promise<{ success: boolean }> {
+    return apiRequest('/api/accounts/manage', {
+      method: 'POST',
+      body: JSON.stringify({ type: 'permissions', targetUsername, permissions })
+    });
+  },
+
+  adjustBalance(targetUsername: string, amount: number, mode: 'add' | 'set'): Promise<{ success: boolean }> {
+    return apiRequest('/api/accounts/manage', {
+      method: 'POST',
+      body: JSON.stringify({ type: 'balance', targetUsername, amount, mode })
+    });
+  },
+
+  toggleBanAccount(targetUsername: string, action: 'BAN' | 'UNBAN'): Promise<{ success: boolean }> {
+    return apiRequest('/api/accounts/manage', {
+      method: 'POST',
+      body: JSON.stringify({ type: 'ban', targetUsername, action })
+    });
+  },
+
+  saveCatalogProduct(product: ProductItem): Promise<{ success: boolean }> {
+    return apiRequest('/api/admin/action', {
+      method: 'POST',
+      body: JSON.stringify({ type: 'save_product', product })
+    });
+  },
+
+  saveSystemConfig(system: Partial<SystemConfig>): Promise<{ success: boolean }> {
+    return apiRequest('/api/admin/action', {
+      method: 'POST',
+      body: JSON.stringify({ type: 'save_system', system })
+    });
+  },
+
+  saveShopBot(shopBot: ShopBotConfig): Promise<{ success: boolean }> {
+    return apiRequest('/api/portal/settings', {
+      method: 'POST',
+      body: JSON.stringify({ type: 'shop_bot', shopBot })
+    });
+  },
+
+  rotateApiKey(): Promise<{ apiKey: string }> {
+    return apiRequest('/api/portal/settings', {
+      method: 'POST',
+      body: JSON.stringify({ type: 'rotate_api_key' })
+    });
+  },
+
+  updatePassword(newPassword: string): Promise<{ success: boolean }> {
+    return apiRequest('/api/portal/settings', {
+      method: 'POST',
+      body: JSON.stringify({ type: 'password', newPassword })
+    });
+  },
+
+  verifyBuyerKey(licenseKey: string): Promise<{
+    valid: boolean;
+    key: string;
+    game: string;
+    plan: string;
+    status: string;
+    expiresAt: string | null;
+    devicesUsed: number;
+    devicesMax: number;
+    hwidBound: boolean;
+    downloadUrl: string;
+    allowSelfReset: boolean;
+  }> {
+    return apiRequest('/api/buyer/public', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'verify', licenseKey })
+    });
+  },
+
+  resetBuyerHwid(licenseKey: string): Promise<{ success: boolean }> {
+    return apiRequest('/api/buyer/public', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'reset_hwid', licenseKey })
+    });
+  },
+
+  placeBuyerOrder(payload: {
+    productId: string;
+    planSlot: string;
+    buyerEmail: string;
+    method: string;
+    paymentRef: string;
+  }): Promise<{ order: BuyerOrderRecord }> {
+    return apiRequest('/api/buyer/public', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'order', ...payload })
+    });
+  }
+};
