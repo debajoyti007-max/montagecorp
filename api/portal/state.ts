@@ -1,19 +1,19 @@
 import {
   DEFAULT_SHOP_BOT,
+  DEFAULT_SYSTEM_CONFIG,
   DEPOSIT_TIERS,
   mapPermissionsFromDb,
   roundMoney,
   type AccountPermissions
 } from '../_lib/portalConfig.js';
 import {
-  getApiKeyForUser,
-  getBuyerOrders,
+  decryptApiToken,
   getOriginFromRequest,
-  getShopBotForUser,
   isInDownline,
-  isRootOwner,
   jsonResponse,
-  loadPortalCatalogAndSettings,
+  loadProducts,
+  loadShopBotForUser,
+  loadSystemConfig,
   resolveSessionAccount,
   sbFetch,
   type DbAccountRow
@@ -22,104 +22,63 @@ import {
 interface DbLicenseRow {
   id: string;
   license_key: string;
-  game: string;
+  product_id: string;
+  product_name: string;
   plan_duration: string;
   creator_username: string;
   devices_used: number;
   devices_max: number;
-  device_hwid: string | null;
+  device_hwid: string;
   status: string;
   expires_at: string | null;
   created_at: string;
-  is_paused?: boolean;
+  is_paused: boolean;
 }
 
 interface DbActivityRow {
   id: string;
   title: string;
   event_type: string;
-  game: string | null;
-  details: string | null;
-  actor_username: string | null;
+  product_name: string;
+  details: string;
+  actor_username: string;
   status: string;
   created_at: string;
 }
 
-interface DbPaymentRow {
+interface DbDepositRow {
   id: string;
   payment_id: string;
-  order_id: string | null;
   username: string;
-  amount: number | string;
-  currency: string;
+  pay_usd: number | string;
+  credit_usd: number | string;
+  payable_inr: number | string;
+  method: string;
+  utr: string;
   status: string;
-  metadata: Record<string, unknown> | null;
   created_at: string;
 }
 
-function mapLicenseRow(row: DbLicenseRow) {
-  const rawStatus = String(row.status || 'WAITING').toUpperCase();
-  const status =
-    rawStatus === 'BANNED'
-      ? 'BANNED'
-      : row.is_paused
-        ? 'PAUSED'
-        : rawStatus === 'ACTIVE' || rawStatus === 'WAITING' || rawStatus === 'PAUSED' || rawStatus === 'EXPIRED'
-          ? rawStatus
-          : 'WAITING';
-  return {
-    id: row.id,
-    key: row.license_key,
-    game: row.game,
-    planDuration: row.plan_duration,
-    creatorUsername: row.creator_username,
-    devicesUsed: Number(row.devices_used) || 0,
-    devicesMax: Number(row.devices_max) || 1,
-    deviceHwid: row.device_hwid ?? '',
-    status,
-    expiresAt: row.expires_at ?? null,
-    createdAt: row.created_at
-  };
-}
-
-function mapPaymentRow(row: DbPaymentRow, usdtRate: number) {
-  const meta = row.metadata && typeof row.metadata === 'object' ? row.metadata : {};
-  const creditInr = roundMoney(Number(row.amount) || 0);
-  const payUsd =
-    typeof meta.payUsd === 'number'
-      ? meta.payUsd
-      : roundMoney(creditInr / Math.max(1, usdtRate) / 3);
-  const payableInr =
-    typeof meta.payableInr === 'number'
-      ? meta.payableInr
-      : roundMoney(payUsd * Math.max(1, usdtRate));
-  const rawStatus = String(row.status || 'PENDING').toUpperCase();
-  const status =
-    rawStatus === 'COMPLETED' || rawStatus === 'PAID' || rawStatus === 'APPROVED'
-      ? 'COMPLETED'
-      : rawStatus === 'REJECTED' || rawStatus === 'FAILED'
-        ? 'REJECTED'
-        : 'PENDING';
-
-  return {
-    id: row.id,
-    paymentId: row.payment_id,
-    username: row.username,
-    payUsd,
-    creditInr,
-    payableInr,
-    method: typeof meta.method === 'string' ? meta.method : String(row.currency || 'UPI'),
-    utr: typeof meta.utr === 'string' ? meta.utr : String(row.order_id || row.payment_id),
-    status,
-    createdAt: row.created_at
-  };
+interface DbBuyerOrderRow {
+  id: string;
+  buyer_email: string;
+  product_name: string;
+  plan_slot: string;
+  amount_usd: number | string;
+  amount_inr: number | string;
+  method: string;
+  status: string;
+  license_key: string;
+  created_at: string;
 }
 
 export async function GET(request: Request): Promise<Response> {
   try {
-    const [{ products, system }, actor] = await Promise.all([
-      loadPortalCatalogAndSettings(),
-      resolveSessionAccount(request)
+    const [products, system, actor, ownerRows] = await Promise.all([
+      loadProducts(),
+      loadSystemConfig(),
+      resolveSessionAccount(request),
+      sbFetch<{ id: string }[]>('/rest/v1/montage_accounts?role=eq.owner&select=id&limit=1')
     ]);
 
     const origin = getOriginFromRequest(request);
@@ -127,13 +86,13 @@ export async function GET(request: Request): Promise<Response> {
       ...system,
       apiBaseUrl: system.apiBaseUrl || (origin ? `${origin}/api/v1` : '')
     };
-
-    const buyerOrders = await getBuyerOrders();
+    const needsOwnerSetup = (!ownerRows || ownerRows.length === 0) && Boolean(process.env.MONTAGE_SETUP_KEY?.trim());
 
     if (!actor) {
       return jsonResponse({
         user: null,
         roleView: 'buyer',
+        needsOwnerSetup,
         products,
         keys: [],
         activities: [],
@@ -147,83 +106,130 @@ export async function GET(request: Request): Promise<Response> {
     }
 
     const isPrivileged = actor.role === 'owner' || actor.role === 'admin';
-    const root = isRootOwner(actor);
+    const isOwner = actor.role === 'owner';
 
-    const [allAccounts, allLicenses, allActivities, allPayments, apiKey, shopBot] = await Promise.all([
+    const [allAccounts, allLicenses, allActivities, allDeposits, allOrders, shopBot, ownKeyRow] = await Promise.all([
       sbFetch<DbAccountRow[]>(
-        '/rest/v1/rymon_accounts?select=id,username,email,role,balance,uplink,status,permissions,created_at&order=created_at.desc&limit=500'
+        '/rest/v1/montage_accounts?select=id,username,email,role,balance_usd,uplink,status,permissions,created_at&order=created_at.desc&limit=500'
       ),
       sbFetch<DbLicenseRow[]>(
-        '/rest/v1/rymon_licenses?select=id,license_key,game,plan_duration,creator_username,devices_used,devices_max,device_hwid,status,expires_at,created_at,is_paused&order=created_at.desc&limit=500'
+        '/rest/v1/montage_licenses?select=id,license_key,product_id,product_name,plan_duration,creator_username,devices_used,devices_max,device_hwid,status,expires_at,created_at,is_paused&order=created_at.desc&limit=500'
       ),
       sbFetch<DbActivityRow[]>(
-        '/rest/v1/rymon_activities?select=id,title,event_type,game,details,actor_username,status,created_at&order=created_at.desc&limit=200'
+        '/rest/v1/montage_activities?select=id,title,event_type,product_name,details,actor_username,status,created_at&order=created_at.desc&limit=200'
       ),
-      sbFetch<DbPaymentRow[]>(
-        '/rest/v1/rymon_payments?select=id,payment_id,order_id,username,amount,currency,status,metadata,created_at&order=created_at.desc&limit=200'
+      sbFetch<DbDepositRow[]>(
+        '/rest/v1/montage_deposits?select=id,payment_id,username,pay_usd,credit_usd,payable_inr,method,utr,status,created_at&order=created_at.desc&limit=200'
       ),
-      getApiKeyForUser(actor.username),
-      getShopBotForUser(actor.username)
+      isPrivileged
+        ? sbFetch<DbBuyerOrderRow[]>(
+            '/rest/v1/montage_buyer_orders?select=id,buyer_email,product_name,plan_slot,amount_usd,amount_inr,method,status,license_key,created_at&order=created_at.desc&limit=200'
+          )
+        : Promise.resolve([]),
+      loadShopBotForUser(actor.username),
+      sbFetch<{ api_key_enc?: string }[]>(
+        `/rest/v1/montage_accounts?id=eq.${encodeURIComponent(actor.id)}&select=api_key_enc&limit=1`
+      )
     ]);
 
     const visibleAccounts = allAccounts
       .filter((a) => {
-        if (root) return true;
-        if (a.username.toLowerCase() === 'debajoyti') return false;
         if (a.username.toLowerCase() === actor.username.toLowerCase()) return false;
-        if (isPrivileged) return isInDownline(allAccounts, actor.username, a.username, false);
+        if (isOwner) return true;
+        if (isPrivileged) return a.role.toLowerCase() !== 'owner' && isInDownline(allAccounts, actor.username, a.username, false);
         return (a.uplink || '').trim().toLowerCase() === actor.username.toLowerCase();
       })
       .map((a) => ({
         id: a.id,
         username: a.username,
         email: a.email ?? '',
-        role: (String(a.role || 'reseller').toLowerCase() as 'owner' | 'admin' | 'reseller' | 'streamer'),
-        balance: roundMoney(Number(a.balance) || 0),
-        uplink: a.uplink ?? 'debajoyti',
+        role: (String(a.role || 'reseller').toLowerCase() as 'owner' | 'admin' | 'reseller'),
+        balanceUsd: roundMoney(Number(a.balance_usd) || 0),
+        uplink: a.uplink || 'system',
         status: (String(a.status || 'ACTIVE').toUpperCase() === 'BANNED' ? 'BANNED' : 'ACTIVE') as 'ACTIVE' | 'BANNED',
-        permissions: mapPermissionsFromDb(a.permissions, a.role, a.username) as AccountPermissions,
+        permissions: mapPermissionsFromDb(a.permissions, a.role) as AccountPermissions,
         createdAt: a.created_at
       }));
 
     const visibleKeys = allLicenses
       .filter((lic) => {
-        if (root) return true;
+        if (isOwner) return true;
         const creator = (lic.creator_username || '').trim().toLowerCase();
-        if (creator === 'debajoyti') return false;
         if (isPrivileged) return isInDownline(allAccounts, actor.username, creator, true);
         return creator === actor.username.toLowerCase();
       })
-      .map(mapLicenseRow);
+      .map((lic) => ({
+        id: lic.id,
+        key: lic.license_key,
+        productName: lic.product_name,
+        planDuration: lic.plan_duration,
+        creatorUsername: lic.creator_username,
+        devicesUsed: Number(lic.devices_used) || 0,
+        devicesMax: Number(lic.devices_max) || 1,
+        deviceHwid: lic.device_hwid ?? '',
+        status: (lic.status === 'BANNED' ? 'BANNED' : lic.is_paused ? 'PAUSED' : lic.status) as
+          | 'WAITING'
+          | 'ACTIVE'
+          | 'PAUSED'
+          | 'EXPIRED'
+          | 'BANNED',
+        expiresAt: lic.expires_at ?? null,
+        createdAt: lic.created_at
+      }));
 
     const visibleActivities = allActivities
       .filter((act) => {
-        if (root) return true;
+        if (isOwner) return true;
         const who = (act.actor_username || '').trim().toLowerCase();
-        if (isPrivileged) return who === '' || isInDownline(allAccounts, actor.username, who, true);
+        if (isPrivileged) return isInDownline(allAccounts, actor.username, who, true);
         return who === actor.username.toLowerCase();
       })
       .map((act) => ({
         id: act.id,
         title: act.title,
         eventType: act.event_type,
-        game: act.game ?? '',
+        productName: act.product_name ?? '',
         details: act.details ?? '',
         actorUsername: act.actor_username ?? '',
         status: act.status,
         createdAt: act.created_at
       }));
 
-    const visibleDeposits = allPayments
-      .filter((p) => {
-        if (root || actor.role === 'owner') return true;
-        const who = (p.username || '').trim().toLowerCase();
-        if (actor.role === 'admin') {
-          return who === 'buyer_store' || isInDownline(allAccounts, actor.username, who, true);
-        }
+    const visibleDeposits = allDeposits
+      .filter((d) => {
+        if (isOwner) return true;
+        const who = (d.username || '').trim().toLowerCase();
+        if (actor.role === 'admin') return isInDownline(allAccounts, actor.username, who, true);
         return who === actor.username.toLowerCase();
       })
-      .map((p) => mapPaymentRow(p, hydratedSystem.usdtToInrRate));
+      .map((d) => ({
+        id: d.id,
+        paymentId: d.payment_id,
+        username: d.username,
+        payUsd: roundMoney(Number(d.pay_usd) || 0),
+        creditUsd: roundMoney(Number(d.credit_usd) || 0),
+        payableInr: roundMoney(Number(d.payable_inr) || 0),
+        method: d.method,
+        utr: d.utr,
+        status: (d.status as 'PENDING' | 'COMPLETED' | 'REJECTED'),
+        createdAt: d.created_at
+      }));
+
+    const buyerOrders = (allOrders ?? []).map((o) => ({
+      id: o.id,
+      buyerEmail: o.buyer_email,
+      key: o.license_key,
+      productName: o.product_name,
+      planDuration: o.plan_slot,
+      amountUsd: roundMoney(Number(o.amount_usd) || 0),
+      amountInr: roundMoney(Number(o.amount_inr) || 0),
+      method: o.method,
+      status: (o.status as 'PENDING' | 'COMPLETED' | 'REJECTED'),
+      createdAt: o.created_at
+    }));
+
+    const encryptedKey = Array.isArray(ownKeyRow) ? ownKeyRow[0]?.api_key_enc || '' : '';
+    const apiKey = encryptedKey ? decryptApiToken(encryptedKey) : '';
 
     return jsonResponse({
       user: {
@@ -231,19 +237,20 @@ export async function GET(request: Request): Promise<Response> {
         username: actor.username,
         email: actor.email,
         role: actor.role,
-        balance: actor.balance,
+        balanceUsd: actor.balanceUsd,
         uplink: actor.uplink,
         status: actor.status,
         permissions: actor.permissions,
         apiKey
       },
       roleView: actor.role,
+      needsOwnerSetup: false,
       products,
       keys: visibleKeys,
       activities: visibleActivities,
       deposits: visibleDeposits,
       accounts: visibleAccounts,
-      buyerOrders: root || isPrivileged ? buyerOrders : buyerOrders.slice(0, 12),
+      buyerOrders,
       shopBot,
       system: hydratedSystem,
       depositTiers: DEPOSIT_TIERS
@@ -254,6 +261,7 @@ export async function GET(request: Request): Promise<Response> {
       {
         user: null,
         roleView: 'buyer',
+        needsOwnerSetup: false,
         products: [],
         keys: [],
         activities: [],
@@ -261,17 +269,9 @@ export async function GET(request: Request): Promise<Response> {
         accounts: [],
         buyerOrders: [],
         shopBot: { ...DEFAULT_SHOP_BOT },
-        system: {
-          brandName: 'MONTAGE CORPORATION',
-          apiBaseUrl: '',
-          upiId: '',
-          trc20Address: '',
-          usdtToInrRate: 90,
-          allowBuyerSelfHwidReset: true,
-          maintenanceMode: false
-        },
+        system: { ...DEFAULT_SYSTEM_CONFIG },
         depositTiers: DEPOSIT_TIERS,
-        error: err instanceof Error ? err.message : 'Failed to load state'
+        error: err instanceof Error ? err.message : 'Failed to load portal state'
       },
       500
     );

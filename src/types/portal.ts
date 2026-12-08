@@ -49,7 +49,7 @@ export interface ProductVariant {
   slot: string;
   label: string;
   days: number;
-  priceInr: number;
+  priceUsd: number;
 }
 
 export interface ProductItem {
@@ -74,7 +74,7 @@ export type KeyStatus = 'WAITING' | 'ACTIVE' | 'PAUSED' | 'EXPIRED' | 'BANNED';
 export interface LicenseKeyRecord {
   id: string;
   key: string;
-  game: string;
+  productName: string;
   planDuration: string;
   creatorUsername: string;
   devicesUsed: number;
@@ -89,7 +89,7 @@ export interface ActivityRecord {
   id: string;
   title: string;
   eventType: string;
-  game: string;
+  productName: string;
   details: string;
   actorUsername: string;
   status: string;
@@ -101,7 +101,7 @@ export interface DepositRecord {
   paymentId: string;
   username: string;
   payUsd: number;
-  creditInr: number;
+  creditUsd: number;
   payableInr: number;
   method: string;
   utr: string;
@@ -113,8 +113,8 @@ export interface AccountRecord {
   id: string;
   username: string;
   email: string;
-  role: 'owner' | 'admin' | 'reseller' | 'streamer';
-  balance: number;
+  role: 'owner' | 'admin' | 'reseller';
+  balanceUsd: number;
   uplink: string;
   status: 'ACTIVE' | 'BANNED';
   permissions: AccountPermissions;
@@ -125,10 +125,12 @@ export interface BuyerOrderRecord {
   id: string;
   buyerEmail: string;
   key: string;
-  game: string;
+  productName: string;
   planDuration: string;
+  amountUsd: number;
   amountInr: number;
   method: string;
+  status: 'PENDING' | 'COMPLETED' | 'REJECTED';
   createdAt: string;
 }
 
@@ -139,7 +141,7 @@ export interface ShopBotConfig {
   notifyOnKeyMint: boolean;
   notifyOnDeposit: boolean;
   notifyOnLowBalance: boolean;
-  lowBalanceThresholdInr: number;
+  lowBalanceThresholdUsd: number;
   welcomeMessage: string;
 }
 
@@ -158,7 +160,7 @@ export interface AuthUser {
   username: string;
   email: string;
   role: PortalRole;
-  balance: number;
+  balanceUsd: number;
   uplink: string;
   status: string;
   permissions: AccountPermissions;
@@ -168,6 +170,7 @@ export interface AuthUser {
 export interface PortalBootstrapPayload {
   user: AuthUser | null;
   roleView: PortalRole;
+  needsOwnerSetup?: boolean;
   products: ProductItem[];
   keys: LicenseKeyRecord[];
   activities: ActivityRecord[];

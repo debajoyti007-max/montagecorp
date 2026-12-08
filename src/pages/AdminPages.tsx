@@ -3,6 +3,7 @@ import type {
   AccountPermissions,
   AccountRecord,
   ActivityRecord,
+  BuyerOrderRecord,
   DepositRecord,
   LicenseKeyRecord,
   NavPage,
@@ -21,7 +22,7 @@ export const AdminOverviewView: React.FC<{
 }> = ({ accounts, keys, deposits, activities, onNavigate }) => {
   const pendingCount = deposits.filter((d) => d.status === 'PENDING').length;
   const activeKeys = keys.filter((k) => k.status === 'ACTIVE' || k.status === 'WAITING').length;
-  const totalWalletInr = accounts.reduce((acc, a) => acc + (a.role !== 'owner' ? Number(a.balance || 0) : 0), 0);
+  const totalWalletUsd = accounts.reduce((acc, a) => acc + (a.role !== 'owner' ? Number(a.balanceUsd || 0) : 0), 0);
 
   return (
     <div>
@@ -44,7 +45,7 @@ export const AdminOverviewView: React.FC<{
         </div>
         <div className="kpi-card">
           <div className="k-label">Seller Liquidity</div>
-          <div className="k-value tabular" style={{ color: 'var(--accent-strong)' }}>₹{totalWalletInr.toFixed(0)}</div>
+          <div className="k-value tabular" style={{ color: 'var(--accent-strong)' }}>${totalWalletUsd.toFixed(2)}</div>
         </div>
         <div className="kpi-card">
           <div className="k-label">Active Keys</div>
@@ -96,17 +97,17 @@ export const AdminAccountsView: React.FC<{
     email: string;
     password: string;
     role: 'reseller' | 'admin';
-    initialBalance: number;
+    initialBalanceUsd: number;
     permissions: AccountPermissions;
   }) => Promise<boolean>;
-  onAdjustBalance: (username: string, amount: number, mode: 'add' | 'set') => Promise<boolean>;
+  onAdjustBalance: (username: string, amountUsd: number, mode: 'add' | 'set') => Promise<boolean>;
   onUpdatePermissions: (username: string, permissions: AccountPermissions) => Promise<void>;
   onBanToggle: (username: string, action: 'BAN' | 'UNBAN') => Promise<void>;
 }> = ({ accounts, isRootOwner, onCreateAccount, onAdjustBalance, onUpdatePermissions, onBanToggle }) => {
   const [search, setSearch] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
   const [balanceTarget, setBalanceTarget] = useState<AccountRecord | null>(null);
-  const [balanceAmount, setBalanceAmount] = useState('100');
+  const [balanceAmount, setBalanceAmount] = useState('10');
   const [balanceMode, setBalanceMode] = useState<'add' | 'set'>('add');
   const [permTarget, setPermTarget] = useState<AccountRecord | null>(null);
   const [permDraft, setPermDraft] = useState<AccountPermissions | null>(null);
@@ -172,7 +173,7 @@ export const AdminAccountsView: React.FC<{
 
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                 <span className="mono-code tabular" style={{ fontWeight: 700, color: 'var(--accent-strong)', marginRight: 4 }}>
-                  ₹{Number(acc.balance || 0).toFixed(0)}
+                  ${Number(acc.balanceUsd || 0).toFixed(2)}
                 </span>
                 <button type="button" className="btn-ghost" onClick={() => setBalanceTarget(acc)}>Balance</button>
                 {isRootOwner && acc.role !== 'owner' && (
@@ -226,13 +227,13 @@ export const AdminAccountsView: React.FC<{
             <div className="field-group">
               <label className="field-label">MODE</label>
               <select className="text-input" value={balanceMode} onChange={(e) => setBalanceMode(e.target.value as 'add' | 'set')}>
-                <option value="add">Add Balance (+₹)</option>
-                <option value="set">Set Exact Balance (₹)</option>
+                <option value="add">Add Balance (+$ USD)</option>
+                <option value="set">Set Exact Balance ($ USD)</option>
               </select>
             </div>
             <div className="field-group">
-              <label className="field-label">AMOUNT (₹)</label>
-              <input type="number" step="1" className="text-input tabular" value={balanceAmount} onChange={(e) => setBalanceAmount(e.target.value)} required />
+              <label className="field-label">AMOUNT ($ USD)</label>
+              <input type="number" step="0.01" className="text-input tabular" value={balanceAmount} onChange={(e) => setBalanceAmount(e.target.value)} required />
             </div>
             <button type="submit" className="btn-primary">Apply</button>
           </form>
@@ -284,28 +285,28 @@ export const AdminCatalogView: React.FC<{
   const [platform, setPlatform] = useState<ProductItem['platform']>('Android');
   const [version, setVersion] = useState('1.0.0');
   const [downloadUrl, setDownloadUrl] = useState('');
-  const [p1, setP1] = useState('35');
-  const [p7, setP7] = useState('100');
-  const [p30, setP30] = useState('350');
+  const [p1, setP1] = useState('2');
+  const [p7, setP7] = useState('4');
+  const [p31, setP31] = useState('10');
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
-    const d1 = Number(p1) || 35;
-    const d7 = Number(p7) || 100;
-    const d30 = Number(p30) || 350;
+    const d1 = Number(p1) || 2;
+    const d7 = Number(p7) || 4;
+    const d31 = Number(p31) || 10;
 
     await onSaveProduct({
-      id: name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_'),
+      id: name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-'),
       name: name.trim(),
       platform,
       version: version.trim() || '1.0.0',
       downloadUrl: downloadUrl.trim(),
       status: 'ACTIVE',
       variants: [
-        { id: '1d', slot: '1 Day', label: `1 Day - ₹${d1}`, days: 1, priceInr: d1 },
-        { id: '7d', slot: '7 Days', label: `7 Days - ₹${d7}`, days: 7, priceInr: d7 },
-        { id: '30d', slot: '30 Days', label: `30 Days - ₹${d30}`, days: 30, priceInr: d30 }
+        { id: '1d', slot: '1 Day', label: `1 Day — $${d1.toFixed(2)}`, days: 1, priceUsd: d1 },
+        { id: '7d', slot: '7 Days', label: `7 Days — $${d7.toFixed(2)}`, days: 7, priceUsd: d7 },
+        { id: '31d', slot: '31 Days', label: `31 Days — $${d31.toFixed(2)}`, days: 31, priceUsd: d31 }
       ]
     });
     setName('');
@@ -337,9 +338,9 @@ export const AdminCatalogView: React.FC<{
           <input className="text-input" placeholder="Download URL" value={downloadUrl} onChange={(e) => setDownloadUrl(e.target.value)} />
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10, marginBottom: 12 }}>
-          <input type="number" className="text-input tabular" placeholder="1 Day ₹" value={p1} onChange={(e) => setP1(e.target.value)} />
-          <input type="number" className="text-input tabular" placeholder="7 Days ₹" value={p7} onChange={(e) => setP7(e.target.value)} />
-          <input type="number" className="text-input tabular" placeholder="30 Days ₹" value={p30} onChange={(e) => setP30(e.target.value)} />
+          <input type="number" step="0.01" className="text-input tabular" placeholder="1 Day ($)" value={p1} onChange={(e) => setP1(e.target.value)} />
+          <input type="number" step="0.01" className="text-input tabular" placeholder="7 Days ($)" value={p7} onChange={(e) => setP7(e.target.value)} />
+          <input type="number" step="0.01" className="text-input tabular" placeholder="31 Days ($)" value={p31} onChange={(e) => setP31(e.target.value)} />
         </div>
         <button type="submit" className="btn-primary">Save Product</button>
       </form>
@@ -381,18 +382,21 @@ export const AdminCatalogView: React.FC<{
 
 export const AdminDepositsView: React.FC<{
   deposits: DepositRecord[];
+  buyerOrders: BuyerOrderRecord[];
   onReviewDeposit: (depositId: string, decision: 'COMPLETED' | 'REJECTED') => Promise<void>;
-}> = ({ deposits, onReviewDeposit }) => (
+  onReviewOrder: (orderId: string, decision: 'COMPLETED' | 'REJECTED') => Promise<void>;
+}> = ({ deposits, buyerOrders, onReviewDeposit, onReviewOrder }) => (
   <div>
     <div className="page-split-head">
       <h1 className="page-split-title">
         <PlusIcon size={18} />
-        <span>DEPOSIT QUEUE</span>
+        <span>DEPOSIT &amp; ORDER QUEUE</span>
       </h1>
     </div>
-    <div className="cyber-frame">
+    <div className="cyber-frame" style={{ marginBottom: 16 }}>
+      <strong style={{ fontSize: 13, display: 'block', marginBottom: 10 }}>Seller Wallet Deposits</strong>
       {deposits.length === 0 ? (
-        <div style={{ textAlign: 'center', padding: 24, fontSize: 13, color: 'var(--ink-dim)' }}>No deposits submitted.</div>
+        <div style={{ textAlign: 'center', padding: 20, fontSize: 13, color: 'var(--ink-dim)' }}>No deposits submitted.</div>
       ) : (
         <div className="data-list">
           {deposits.map((d) => (
@@ -403,7 +407,7 @@ export const AdminDepositsView: React.FC<{
                   <span className={`status-pill ${d.status.toLowerCase()}`}>{d.status}</span>
                 </div>
                 <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 3 }}>
-                  Paid ₹{d.payableInr.toFixed(0)} · Credit +₹{d.creditInr.toFixed(0)} · {d.method} · Ref: {d.utr}
+                  Paid ${d.payUsd.toFixed(2)} (₹{d.payableInr.toFixed(0)}) · Credit +${d.creditUsd.toFixed(2)} · {d.method} · Ref: {d.utr}
                 </div>
               </div>
               {d.status === 'PENDING' && (
@@ -412,6 +416,39 @@ export const AdminDepositsView: React.FC<{
                     Approve
                   </button>
                   <button type="button" className="btn-danger-outline" onClick={() => onReviewDeposit(d.id, 'REJECTED')}>
+                    Reject
+                  </button>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+
+    <div className="cyber-frame">
+      <strong style={{ fontSize: 13, display: 'block', marginBottom: 10 }}>Buyer Storefront Orders</strong>
+      {buyerOrders.length === 0 ? (
+        <div style={{ textAlign: 'center', padding: 20, fontSize: 13, color: 'var(--ink-dim)' }}>No buyer orders yet.</div>
+      ) : (
+        <div className="data-list">
+          {buyerOrders.map((o) => (
+            <div key={o.id} className="data-row">
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <strong className="mono-code">{o.id}</strong>
+                  <span className={`status-pill ${o.status.toLowerCase()}`}>{o.status}</span>
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 3 }}>
+                  {o.productName} · {o.planDuration} · ${o.amountUsd.toFixed(2)} (₹{o.amountInr.toFixed(0)}) · {o.buyerEmail}
+                </div>
+              </div>
+              {o.status === 'PENDING' && (
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button type="button" className="btn-emerald" style={{ width: 'auto', height: 32, padding: '0 12px', fontSize: 11 }} onClick={() => onReviewOrder(o.id, 'COMPLETED')}>
+                    Issue Key
+                  </button>
+                  <button type="button" className="btn-danger-outline" onClick={() => onReviewOrder(o.id, 'REJECTED')}>
                     Reject
                   </button>
                 </div>
@@ -432,7 +469,7 @@ export const AdminKeysView: React.FC<{
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return keys;
-    return keys.filter((k) => k.key.toLowerCase().includes(q) || k.creatorUsername.toLowerCase().includes(q) || k.game.toLowerCase().includes(q));
+    return keys.filter((k) => k.key.toLowerCase().includes(q) || k.creatorUsername.toLowerCase().includes(q) || k.productName.toLowerCase().includes(q));
   }, [keys, search]);
 
   return (
@@ -459,7 +496,7 @@ export const AdminKeysView: React.FC<{
                   <span className={`status-pill ${k.status.toLowerCase()}`}>{k.status}</span>
                 </div>
                 <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 3 }}>
-                  @{k.creatorUsername} · {k.game} · {k.planDuration} · HWID: {k.deviceHwid || 'Unbound'}
+                  @{k.creatorUsername} · {k.productName} · {k.planDuration} · HWID: {k.deviceHwid || 'Unbound'}
                 </div>
               </div>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>

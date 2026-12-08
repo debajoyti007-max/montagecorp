@@ -18,7 +18,7 @@ export interface ProductVariant {
   slot: string;
   label: string;
   days: number;
-  priceInr: number;
+  priceUsd: number;
 }
 
 export interface ProductItem {
@@ -45,7 +45,7 @@ export interface ShopBotConfig {
   notifyOnKeyMint: boolean;
   notifyOnDeposit: boolean;
   notifyOnLowBalance: boolean;
-  lowBalanceThresholdInr: number;
+  lowBalanceThresholdUsd: number;
   welcomeMessage: string;
 }
 
@@ -63,10 +63,12 @@ export interface BuyerOrderRecord {
   id: string;
   buyerEmail: string;
   key: string;
-  game: string;
+  productName: string;
   planDuration: string;
+  amountUsd: number;
   amountInr: number;
   method: string;
+  status: 'PENDING' | 'COMPLETED' | 'REJECTED';
   createdAt: string;
 }
 
@@ -82,30 +84,11 @@ export const DEPOSIT_TIERS: DepositTier[] = [
   { id: 'tier-25', payUsd: 25, creditUsd: 77, bonusBadge: '+200%' }
 ];
 
-export const DEFAULT_KEY_PRICES: Record<string, number> = {
-  '2 Hours': 20,
-  '1 Day': 35,
-  '3 Days': 50,
-  '7 Days': 100,
-  '15 Days': 180,
-  '30 Days': 350
-};
-
-export const SLOT_DAYS: Record<string, number> = {
-  '2 Hours': 0.0833,
-  '1 Day': 1,
-  '3 Days': 3,
-  '7 Days': 7,
-  '15 Days': 15,
-  '30 Days': 30,
-  '31 Days': 31
-};
-
 export const DEFAULT_SYSTEM_CONFIG: SystemConfig = {
   brandName: 'MONTAGE CORPORATION',
   apiBaseUrl: '',
   upiId: 'montagecorp@ybl',
-  trc20Address: 'TMontageCorpPendingAddressConfigureInAdmin',
+  trc20Address: '',
   usdtToInrRate: 90,
   allowBuyerSelfHwidReset: true,
   maintenanceMode: false
@@ -118,8 +101,8 @@ export const DEFAULT_SHOP_BOT: ShopBotConfig = {
   notifyOnKeyMint: true,
   notifyOnDeposit: true,
   notifyOnLowBalance: true,
-  lowBalanceThresholdInr: 100,
-  welcomeMessage: 'Welcome to Montage Corporation automated fulfillment bot.'
+  lowBalanceThresholdUsd: 2,
+  welcomeMessage: 'Welcome to Montage Corporation automated fulfillment.'
 };
 
 export const DEFAULT_SELLER_PERMISSIONS: AccountPermissions = {
@@ -162,52 +145,41 @@ export function normalizeRole(raw: unknown): PortalRole {
 
 export function mapPermissionsFromDb(
   raw: Record<string, unknown> | null | undefined,
-  role: string,
-  username: string
+  role: string
 ): AccountPermissions {
-  const lower = username.trim().toLowerCase();
-  if (lower === 'debajoyti' || role.toLowerCase() === 'owner') {
+  if (role.trim().toLowerCase() === 'owner') {
     return { ...OWNER_PERMISSIONS };
   }
   const src = raw && typeof raw === 'object' ? raw : {};
-  const bool = (keys: string[], fallback: boolean): boolean => {
-    for (const key of keys) {
-      if (typeof src[key] === 'boolean') return src[key] as boolean;
-    }
-    return fallback;
-  };
-  const isStaff = role.toLowerCase() === 'admin';
+  const bool = (key: keyof AccountPermissions, fallback: boolean): boolean =>
+    typeof src[key] === 'boolean' ? (src[key] as boolean) : fallback;
+  const isAdmin = role.trim().toLowerCase() === 'admin';
   return {
-    generateKeys: bool(['generate_key', 'generateKeys'], true),
-    keyHistory: bool(['license_keys', 'key_history', 'keyHistory'], true),
-    transactions: bool(['transactions'], true),
-    telegramBot: bool(['telegram_bot', 'telegramBot'], isStaff),
-    addBalance: bool(['add_balance', 'addBalance'], true),
-    deposits: bool(['deposits'], true),
-    subResellers: bool(['sub_resellers', 'subResellers'], isStaff),
-    deviceReset: bool(['device_reset', 'deviceReset'], isStaff),
-    resetKeys: bool(['reset_keys', 'resetKeys'], isStaff),
-    apiAccess: bool(['api_access', 'apiAccess'], true)
+    generateKeys: bool('generateKeys', true),
+    keyHistory: bool('keyHistory', true),
+    transactions: bool('transactions', true),
+    telegramBot: bool('telegramBot', isAdmin),
+    addBalance: bool('addBalance', true),
+    deposits: bool('deposits', true),
+    subResellers: bool('subResellers', isAdmin),
+    deviceReset: bool('deviceReset', isAdmin),
+    resetKeys: bool('resetKeys', isAdmin),
+    apiAccess: bool('apiAccess', true)
   };
 }
 
-export function mapPermissionsToDb(
-  perms: AccountPermissions,
-  existingRaw?: Record<string, unknown> | null
-): Record<string, unknown> {
-  const base = existingRaw && typeof existingRaw === 'object' ? { ...existingRaw } : {};
+export function sanitizePermissions(input: Partial<AccountPermissions> | null | undefined): AccountPermissions {
   return {
-    ...base,
-    generate_key: Boolean(perms.generateKeys),
-    license_keys: Boolean(perms.keyHistory),
-    transactions: Boolean(perms.transactions),
-    telegram_bot: Boolean(perms.telegramBot),
-    add_balance: Boolean(perms.addBalance),
-    deposits: Boolean(perms.deposits),
-    sub_resellers: Boolean(perms.subResellers),
-    device_reset: Boolean(perms.deviceReset),
-    reset_keys: Boolean(perms.resetKeys),
-    api_access: Boolean(perms.apiAccess)
+    generateKeys: input?.generateKeys ?? true,
+    keyHistory: input?.keyHistory ?? true,
+    transactions: input?.transactions ?? true,
+    telegramBot: input?.telegramBot ?? false,
+    addBalance: input?.addBalance ?? true,
+    deposits: input?.deposits ?? true,
+    subResellers: input?.subResellers ?? false,
+    deviceReset: input?.deviceReset ?? false,
+    resetKeys: input?.resetKeys ?? false,
+    apiAccess: input?.apiAccess ?? true
   };
 }
 
@@ -230,68 +202,29 @@ export function normalizePlatform(raw: unknown): ProductItem['platform'] {
   return 'Android';
 }
 
-export function buildDefaultVariants(pricesMap?: Record<string, unknown>): ProductVariant[] {
-  const slots = ['1 Day', '7 Days', '30 Days', '3 Days', '15 Days', '2 Hours'];
-  return slots.map((slot, index) => {
-    const rawPrice = pricesMap && typeof pricesMap[slot] === 'number' ? Number(pricesMap[slot]) : DEFAULT_KEY_PRICES[slot] ?? 35;
+export function normalizeProductVariants(raw: unknown): ProductVariant[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return [
+      { id: 'var-0-1d', slot: '1 Day', label: '1 Day — $2.00', days: 1, priceUsd: 2 },
+      { id: 'var-1-7d', slot: '7 Days', label: '7 Days — $4.00', days: 7, priceUsd: 4 },
+      { id: 'var-2-31d', slot: '31 Days', label: '31 Days — $10.00', days: 31, priceUsd: 10 }
+    ];
+  }
+
+  return raw.map((entry, idx) => {
+    const rec = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {};
+    const slot = typeof rec.slot === 'string' && rec.slot.trim() ? rec.slot.trim() : `Slot ${idx + 1}`;
+    const days = Math.max(0.01, Number(rec.days) || 1);
+    const priceUsd = Math.max(0, roundMoney(Number(rec.priceUsd) || 0));
+    const id = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : `var-${idx}`;
     return {
-      id: `var-${index}-${slot.toLowerCase().replace(/\s+/g, '-')}`,
+      id,
       slot,
-      label: `${slot} — ₹${Math.round(rawPrice)}`,
-      days: SLOT_DAYS[slot] ?? 1,
-      priceInr: Math.max(0, roundMoney(rawPrice))
+      label: `${slot} — $${priceUsd.toFixed(2)}`,
+      days,
+      priceUsd
     };
   });
-}
-
-export function mergeCatalogProducts(args: {
-  registeredApps: Record<string, unknown>[];
-  latestApkUrl: string;
-  customProducts: ProductItem[];
-  globalKeyPrices?: Record<string, unknown> | null;
-  appKeyPrices?: Record<string, Record<string, unknown>> | null;
-}): ProductItem[] {
-  const { registeredApps, latestApkUrl, customProducts, globalKeyPrices, appKeyPrices } = args;
-  const byKey = new Map<string, ProductItem>();
-
-  for (const app of registeredApps) {
-    const name = typeof app.name === 'string' ? app.name.trim() : '';
-    if (!name) continue;
-    const id = typeof app.id === 'string' && app.id.trim() ? app.id.trim() : name.toLowerCase().replace(/[^a-z0-9]+/g, '_');
-    const customPricesForApp =
-      (appKeyPrices && (appKeyPrices[name] ?? appKeyPrices[id])) || globalKeyPrices || undefined;
-    const statusRaw = typeof app.status === 'string' ? app.status.toUpperCase() : 'ACTIVE';
-    const status: ProductItem['status'] =
-      statusRaw === 'INACTIVE' || statusRaw === 'MAINTENANCE' ? statusRaw : 'ACTIVE';
-    byKey.set(name.toLowerCase(), {
-      id,
-      name,
-      platform: normalizePlatform(app.platform),
-      version: typeof app.version === 'string' && app.version.trim() ? app.version.trim() : '1.0.0',
-      downloadUrl:
-        (typeof app.downloadUrl === 'string' && app.downloadUrl.trim()) ||
-        (id === 'ff_max' ? latestApkUrl : ''),
-      status,
-      variants: buildDefaultVariants(customPricesForApp)
-    });
-  }
-
-  for (const prod of customProducts) {
-    const key = prod.name.trim().toLowerCase();
-    if (!key) continue;
-    const existing = byKey.get(key);
-    if (existing) {
-      byKey.set(key, {
-        ...existing,
-        ...prod,
-        variants: Array.isArray(prod.variants) && prod.variants.length > 0 ? prod.variants : existing.variants
-      });
-    } else {
-      byKey.set(key, prod);
-    }
-  }
-
-  return Array.from(byKey.values());
 }
 
 export function resolveTierForDeposit(tierInput: unknown): DepositTier | null {
@@ -303,12 +236,14 @@ export function resolveTierForDeposit(tierInput: unknown): DepositTier | null {
 }
 
 export function computeDepositAmounts(tier: DepositTier, usdtToInrRate: number): {
+  payUsd: number;
+  creditUsd: number;
   payableInr: number;
-  creditInr: number;
 } {
   const rate = Math.max(1, Number.isFinite(usdtToInrRate) ? usdtToInrRate : 90);
   return {
-    payableInr: roundMoney(tier.payUsd * rate),
-    creditInr: roundMoney(tier.creditUsd * rate)
+    payUsd: roundMoney(tier.payUsd),
+    creditUsd: roundMoney(tier.creditUsd),
+    payableInr: roundMoney(tier.payUsd * rate)
   };
 }

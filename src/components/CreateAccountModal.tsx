@@ -12,7 +12,7 @@ interface CreateAccountModalProps {
     email: string;
     password: string;
     role: 'reseller' | 'admin';
-    initialBalance: number;
+    initialBalanceUsd: number;
     permissions: AccountPermissions;
   }) => Promise<boolean>;
   onClose: () => void;
@@ -74,7 +74,7 @@ export const CreateAccountModal: React.FC<CreateAccountModalProps> = ({
         email,
         password,
         role,
-        initialBalance: Number(balance) || 0,
+        initialBalanceUsd: Number(balance) || 0,
         permissions
       });
       if (ok) {
@@ -158,9 +158,9 @@ export const CreateAccountModal: React.FC<CreateAccountModalProps> = ({
           <input
             type="number"
             min="0"
-            step="1"
+            step="0.01"
             className="text-input tabular"
-            placeholder="Opening Balance (₹)"
+            placeholder="Opening Balance ($ USD)"
             value={balance}
             onChange={(e) => setBalance(e.target.value)}
           />

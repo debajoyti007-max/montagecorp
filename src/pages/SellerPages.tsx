@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { gsap, prefersReducedMotion, scrambleRevealKeys } from '../utils/motion.ts';
-import { computeDepositCreditInr, computeDepositPayableInr } from '../data/constants.ts';
+import { computeDepositPayableInr } from '../data/constants.ts';
 import type {
   AccountPermissions,
   AccountRecord,
@@ -66,7 +66,7 @@ export const DashboardView: React.FC<{
       <div className="kpi-grid">
         <div className="kpi-card dash-item">
           <div className="k-label">Balance</div>
-          <div className="k-value tabular" style={{ color: 'var(--accent-strong)' }}>₹{user.balance.toFixed(0)}</div>
+          <div className="k-value tabular" style={{ color: 'var(--accent-strong)' }}>${user.balanceUsd.toFixed(2)}</div>
         </div>
         <div className="kpi-card dash-item">
           <div className="k-label">Active Keys</div>
@@ -174,9 +174,9 @@ export const KeyGeneratorView: React.FC<{
   }, [mintedKeys]);
 
   const isOwner = user.role === 'owner';
-  const unitPrice = isOwner ? 0 : (selectedVariant?.priceInr ?? 0);
+  const unitPrice = isOwner ? 0 : (selectedVariant?.priceUsd ?? 0);
   const totalCost = Math.round(unitPrice * devicesMax * quantity * 100) / 100;
-  const insufficient = !isOwner && totalCost > user.balance + 1e-9;
+  const insufficient = !isOwner && totalCost > user.balanceUsd + 1e-9;
 
   const handleSubmit = async () => {
     if (!selectedProduct || !selectedVariant) return;
@@ -277,19 +277,19 @@ export const KeyGeneratorView: React.FC<{
         <div className="summary-box">
           <div className="summary-row">
             <span className="label">Total ({quantity}x)</span>
-            <span className="val cyan tabular">{isOwner ? '₹0 (Owner)' : `₹${totalCost.toFixed(0)}`}</span>
+            <span className="val cyan tabular">{isOwner ? '$0.00 (Owner)' : `$${totalCost.toFixed(2)}`}</span>
           </div>
           <div className="summary-row">
             <span className="label">Balance After</span>
             <span className={`val tabular ${insufficient ? 'amber' : ''}`}>
-              {insufficient ? 'Insufficient' : `₹${(user.balance - totalCost).toFixed(0)}`}
+              {insufficient ? 'Insufficient' : `$${(user.balanceUsd - totalCost).toFixed(2)}`}
             </span>
           </div>
         </div>
 
         {insufficient ? (
           <button type="button" className="btn-emerald" onClick={() => onNavigate('add-balance')}>
-            Add Balance (₹{totalCost.toFixed(0)})
+            Add Balance (${totalCost.toFixed(2)})
           </button>
         ) : (
           <button type="button" className="btn-primary" onClick={handleSubmit} disabled={busy || !selectedProduct}>
@@ -360,7 +360,6 @@ export const AddBalanceView: React.FC<{
   if (!selectedTier) return null;
 
   const payableInr = computeDepositPayableInr(selectedTier.payUsd, system.usdtToInrRate);
-  const creditInr = computeDepositCreditInr(selectedTier.creditUsd, system.usdtToInrRate);
 
   const handleConfirm = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -456,7 +455,7 @@ export const AddBalanceView: React.FC<{
           </div>
           <div className="summary-row">
             <span className="label">You Get:</span>
-            <span className="val cyan tabular">${selectedTier.creditUsd.toFixed(2)} (₹{creditInr.toFixed(0)})</span>
+            <span className="val cyan tabular">${selectedTier.creditUsd.toFixed(2)}</span>
           </div>
           <div className="summary-row">
             <span className="label">Payable in INR (₹):</span>
@@ -486,10 +485,10 @@ export const AddBalanceView: React.FC<{
               <div key={d.id} className="data-row">
                 <div>
                   <div style={{ fontSize: 13, fontWeight: 700 }} className="tabular">
-                    +₹{d.creditInr.toFixed(0)} ({d.method})
+                    +${d.creditUsd.toFixed(2)} ({d.method})
                   </div>
                   <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 2 }}>
-                    Paid ₹{d.payableInr.toFixed(0)} · Ref: {d.utr}
+                    Paid ${d.payUsd.toFixed(2)} (₹{d.payableInr.toFixed(0)}) · Ref: {d.utr}
                   </div>
                 </div>
                 <span className={`status-pill ${d.status.toLowerCase()}`}>{d.status}</span>
@@ -524,7 +523,7 @@ export const AddBalanceView: React.FC<{
               </div>
               <div className="summary-row">
                 <span className="label">Credit:</span>
-                <span className="val cyan tabular">+₹{creditInr.toFixed(0)}</span>
+                <span className="val cyan tabular">+${selectedTier.creditUsd.toFixed(2)}</span>
               </div>
             </div>
             <div className="field-group">
@@ -557,7 +556,7 @@ export const KeyHistoryView: React.FC<{
     return keys.filter((k) => {
       if (statusFilter !== 'ALL' && k.status !== statusFilter) return false;
       if (!q) return true;
-      return k.key.toLowerCase().includes(q) || k.game.toLowerCase().includes(q);
+      return k.key.toLowerCase().includes(q) || k.productName.toLowerCase().includes(q);
     });
   }, [keys, query, statusFilter]);
 
@@ -622,7 +621,7 @@ export const KeyHistoryView: React.FC<{
                     <span className={`status-pill ${item.status.toLowerCase()}`}>{item.status}</span>
                   </div>
                   <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 4 }}>
-                    {item.game} · {item.planDuration} · Devices: {item.devicesUsed}/{item.devicesMax}
+                    {item.productName} · {item.planDuration} · Devices: {item.devicesUsed}/{item.devicesMax}
                     {item.deviceHwid ? ` · HWID ${item.deviceHwid.slice(0, 12)}` : ''}
                   </div>
                 </div>
@@ -719,8 +718,8 @@ export const TransactionsView: React.FC<{
             {deposits.map((d) => (
               <div key={d.id} className="data-row">
                 <div>
-                  <div style={{ fontSize: 13, fontWeight: 700 }} className="tabular">+₹{d.creditInr.toFixed(0)} · {d.method}</div>
-                  <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 2 }}>Paid ₹{d.payableInr.toFixed(0)} · Ref: {d.utr}</div>
+                  <div style={{ fontSize: 13, fontWeight: 700 }} className="tabular">+${d.creditUsd.toFixed(2)} · {d.method}</div>
+                  <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 2 }}>Paid ${d.payUsd.toFixed(2)} (₹{d.payableInr.toFixed(0)}) · Ref: {d.utr}</div>
                 </div>
                 <span className={`status-pill ${d.status.toLowerCase()}`}>{d.status}</span>
               </div>
@@ -879,8 +878,8 @@ export const ShopBotView: React.FC<{
           <input type="password" className="text-input mono-code" value={form.botToken} onChange={(e) => setForm((p) => ({ ...p, botToken: e.target.value }))} />
         </div>
         <div className="field-group">
-          <label className="field-label">LOW BALANCE THRESHOLD (₹)</label>
-          <input type="number" className="text-input tabular" value={form.lowBalanceThresholdInr} onChange={(e) => setForm((p) => ({ ...p, lowBalanceThresholdInr: Number(e.target.value) || 0 }))} />
+          <label className="field-label">LOW BALANCE THRESHOLD ($ USD)</label>
+          <input type="number" step="0.01" className="text-input tabular" value={form.lowBalanceThresholdUsd} onChange={(e) => setForm((p) => ({ ...p, lowBalanceThresholdUsd: Number(e.target.value) || 0 }))} />
         </div>
         <div className="field-group">
           <label className="field-label">WELCOME MESSAGE</label>
@@ -921,22 +920,22 @@ export const SubSellersView: React.FC<{
     email: string;
     password: string;
     role: 'reseller' | 'admin';
-    initialBalance: number;
+    initialBalanceUsd: number;
     permissions: AccountPermissions;
   }) => Promise<boolean>;
-  onTransferCredit: (targetUsername: string, amount: number) => Promise<boolean>;
+  onTransferCredit: (targetUsername: string, amountUsd: number) => Promise<boolean>;
   onBanToggle: (targetUsername: string, action: 'BAN' | 'UNBAN') => Promise<void>;
 }> = ({ subSellers, parentBalance, onCreateAccount, onTransferCredit, onBanToggle }) => {
   const [createOpen, setCreateOpen] = useState(false);
   const [transferTarget, setTransferTarget] = useState<AccountRecord | null>(null);
-  const [amount, setAmount] = useState('100');
+  const [amount, setAmount] = useState('5');
 
   const handleTransfer = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!transferTarget) return;
     if (await onTransferCredit(transferTarget.username, Number(amount) || 0)) {
       setTransferTarget(null);
-      setAmount('100');
+      setAmount('5');
     }
   };
 
@@ -969,7 +968,7 @@ export const SubSellersView: React.FC<{
                   </div>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <span className="mono-code tabular" style={{ fontWeight: 700, color: 'var(--accent-strong)' }}>₹{sub.balance.toFixed(0)}</span>
+                  <span className="mono-code tabular" style={{ fontWeight: 700, color: 'var(--accent-strong)' }}>${sub.balanceUsd.toFixed(2)}</span>
                   <button type="button" className="btn-ghost" onClick={() => setTransferTarget(sub)}>Transfer</button>
                   <button
                     type="button"
@@ -1007,8 +1006,8 @@ export const SubSellersView: React.FC<{
               </button>
             </div>
             <div className="field-group">
-              <label className="field-label">Amount ₹ (Available: ₹{parentBalance.toFixed(0)})</label>
-              <input type="number" min="1" step="1" className="text-input tabular" value={amount} onChange={(e) => setAmount(e.target.value)} required />
+              <label className="field-label">Amount $ USD (Available: ${parentBalance.toFixed(2)})</label>
+              <input type="number" min="0.01" step="0.01" className="text-input tabular" value={amount} onChange={(e) => setAmount(e.target.value)} required />
             </div>
             <button type="submit" className="btn-primary">Send Balance</button>
           </form>

@@ -1,10 +1,12 @@
 import {
   errorResponse,
-  isRootOwner,
+  isInDownline,
   jsonResponse,
   readJsonBody,
   resolveSessionAccount,
-  sbRpc
+  sbFetch,
+  sbRpc,
+  type DbAccountRow
 } from '../_lib/supabase.js';
 
 export async function POST(request: Request): Promise<Response> {
@@ -20,67 +22,60 @@ export async function POST(request: Request): Promise<Response> {
     }>(request);
 
     const action = body.action;
-    const licenseKey = typeof body.licenseKey === 'string' ? body.licenseKey.trim().toUpperCase() : '';
-    if (!licenseKey) {
+    const cleanKey = typeof body.licenseKey === 'string' ? body.licenseKey.trim().toUpperCase() : '';
+    if (!cleanKey) {
       return errorResponse('License key is required.', 400);
     }
-
-    const privileged = isRootOwner(actor) || actor.role === 'owner' || actor.role === 'admin';
-
-    if (action === 'pause') {
-      if (!privileged && !actor.permissions.keyHistory) {
-        return errorResponse('Permission denied for key moderation.', 403);
-      }
-      const res = await sbRpc<{ success?: boolean; message?: string; error?: string }>('rpc_rymon_toggle_pause_key', {
-        p_license_key: licenseKey,
-        p_requester: actor.username,
-        p_session_token: actor.sessionToken
-      });
-      if (!res?.success) return errorResponse(res?.message || res?.error || 'Failed toggling pause state.', 400);
-      return jsonResponse({ success: true });
+    if (!action || !['pause', 'reset_hwid', 'ban', 'unban', 'delete'].includes(action)) {
+      return errorResponse('Unsupported key action.', 400);
     }
 
-    if (action === 'reset_hwid') {
-      if (!privileged && !actor.permissions.deviceReset) {
-        return errorResponse('Permission denied: Device Reset is disabled on this account.', 403);
-      }
-      const res = await sbRpc<{ success?: boolean; message?: string; error?: string }>('rpc_rymon_reset_hwid', {
-        p_license_key: licenseKey,
-        p_actor_username: actor.username,
-        p_session_token: actor.sessionToken
-      });
-      if (!res?.success) return errorResponse(res?.message || res?.error || 'HWID reset failed.', 400);
-      return jsonResponse({ success: true });
+    const privileged = actor.role === 'owner' || actor.role === 'admin';
+    if (action === 'reset_hwid' && !privileged && !actor.permissions.deviceReset) {
+      return errorResponse('Permission denied: Device Reset is disabled on this account.', 403);
+    }
+    if ((action === 'ban' || action === 'unban' || action === 'delete') && !privileged && !actor.permissions.resetKeys) {
+      return errorResponse('Permission denied for key moderation.', 403);
+    }
+    if (action === 'pause' && !privileged && !actor.permissions.resetKeys && !actor.permissions.keyHistory) {
+      return errorResponse('Permission denied for key moderation.', 403);
     }
 
-    if (action === 'ban' || action === 'unban') {
-      if (!privileged && !actor.permissions.resetKeys) {
-        return errorResponse('Permission denied for key ban moderation.', 403);
-      }
-      const res = await sbRpc<{ success?: boolean; message?: string; error?: string }>('rpc_rymon_ban_unban', {
-        p_target: licenseKey,
-        p_type: 'key',
-        p_action: action,
-        p_actor_username: actor.username,
-        p_session_token: actor.sessionToken
-      });
-      if (!res?.success) return errorResponse(res?.message || res?.error || `Failed to ${action} key.`, 400);
-      return jsonResponse({ success: true });
+    const [rows, allAccounts] = await Promise.all([
+      sbFetch<{ creator_username: string }[]>(
+        `/rest/v1/montage_licenses?license_key=eq.${encodeURIComponent(cleanKey)}&select=creator_username&limit=1`
+      ),
+      actor.role === 'owner'
+        ? Promise.resolve<DbAccountRow[]>([])
+        : sbFetch<DbAccountRow[]>('/rest/v1/montage_accounts?select=id,username,role,uplink&limit=500')
+    ]);
+
+    const lic = Array.isArray(rows) ? rows[0] : null;
+    if (!lic) {
+      return errorResponse('License key not found.', 404);
     }
 
-    if (action === 'delete') {
-      if (!privileged && !actor.permissions.resetKeys) {
-        return errorResponse('Permission denied for key deletion.', 403);
+    const creator = lic.creator_username.trim().toLowerCase();
+    if (actor.role !== 'owner') {
+      if (actor.role === 'admin') {
+        if (!isInDownline(allAccounts, actor.username, creator, true)) {
+          return errorResponse('Permission denied: Key is outside your downline.', 403);
+        }
+      } else if (creator !== actor.username.toLowerCase()) {
+        return errorResponse('Permission denied: Sellers can only manage their own keys.', 403);
       }
-      const res = await sbRpc<{ success?: boolean; error?: string; message?: string }>('rpc_rymon_delete_single_key', {
-        p_license_key: licenseKey,
-        p_session_token: actor.sessionToken
-      });
-      if (!res?.success) return errorResponse(res?.error || res?.message || 'Failed to delete key.', 400);
-      return jsonResponse({ success: true });
     }
 
-    return errorResponse('Unsupported key action.', 400);
+    const res = await sbRpc<{ success?: boolean; code?: number; error?: string }>('rpc_montage_key_action', {
+      p_actor_username: actor.username,
+      p_license_key: cleanKey,
+      p_action: action
+    });
+
+    if (!res?.success) {
+      return errorResponse(res?.error || 'Key action failed.', res?.code || 400);
+    }
+    return jsonResponse({ success: true });
   } catch (err) {
     console.error('POST /api/keys/action error:', err);
     return errorResponse(err instanceof Error ? err.message : 'Key action failed.', 500);

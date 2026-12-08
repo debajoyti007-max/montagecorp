@@ -17,7 +17,8 @@ function loadEnvLocal() {
     const eq = trimmed.indexOf('=');
     if (eq <= 0) continue;
     const k = trimmed.slice(0, eq).trim();
-    const v = trimmed.slice(eq + 1).trim();
+    const rawVal = trimmed.slice(eq + 1).trim();
+    const v = rawVal.replace(/^(['"])(.*)\1$/, '$2');
     if (!process.env[k]) process.env[k] = v;
   }
 }
@@ -27,12 +28,14 @@ loadEnvLocal();
 const ROUTE_MAP = new Map([
   ['/api/auth/login', 'auth/login.js'],
   ['/api/auth/logout', 'auth/logout.js'],
+  ['/api/auth/setup-owner', 'auth/setup-owner.js'],
   ['/api/portal/state', 'portal/state.js'],
   ['/api/portal/settings', 'portal/settings.js'],
   ['/api/keys/generate', 'keys/generate.js'],
   ['/api/keys/action', 'keys/action.js'],
   ['/api/v1/generate_key', 'v1/generate_key.js'],
   ['/api/v1/generate_key.php', 'v1/generate_key.js'],
+  ['/api/v1/verify_key', 'v1/verify_key.js'],
   ['/api/deposits', 'deposits.js'],
   ['/api/accounts/manage', 'accounts/manage.js'],
   ['/api/admin/action', 'admin/action.js'],

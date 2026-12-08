@@ -14,39 +14,38 @@ export async function POST(request: Request): Promise<Response> {
     const res = await sbRpc<{
       success?: boolean;
       error?: string;
+      session_token?: string;
       user?: {
         id: string;
         username: string;
         email?: string;
         role: string;
-        balance?: number | string;
+        balanceUsd?: number | string;
         uplink?: string;
         status?: string;
         permissions?: Record<string, unknown>;
-        session_token?: string;
       };
-    }>('rpc_rymon_login', {
+    }>('rpc_montage_login', {
       p_username: username,
       p_password: password
     });
 
-    if (!res?.success || !res.user?.session_token) {
+    if (!res?.success || !res.session_token || !res.user) {
       return errorResponse(res?.error || 'Invalid credentials.', 401);
     }
 
-    const rawRole = String(res.user.role || 'reseller');
     return jsonResponse({
       success: true,
-      sessionToken: res.user.session_token,
+      sessionToken: res.session_token,
       user: {
         id: res.user.id,
         username: res.user.username,
         email: res.user.email ?? '',
-        role: normalizeRole(rawRole),
-        balance: roundMoney(Number(res.user.balance) || 0),
-        uplink: res.user.uplink ?? 'debajoyti',
+        role: normalizeRole(res.user.role),
+        balanceUsd: roundMoney(Number(res.user.balanceUsd) || 0),
+        uplink: res.user.uplink ?? 'system',
         status: res.user.status ?? 'ACTIVE',
-        permissions: mapPermissionsFromDb(res.user.permissions, rawRole, res.user.username)
+        permissions: mapPermissionsFromDb(res.user.permissions, res.user.role)
       }
     });
   } catch (err) {

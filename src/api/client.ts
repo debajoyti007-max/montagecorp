@@ -9,7 +9,7 @@ import type {
   SystemConfig
 } from '../types/portal.ts';
 
-const TOKEN_STORAGE_KEY = 'montage_session_token_v1';
+const TOKEN_STORAGE_KEY = 'montage_session_token_v2';
 
 export function getSessionToken(): string {
   try {
@@ -76,6 +76,13 @@ export const portalApi = {
     return { sessionToken: res.sessionToken, role: res.user.role };
   },
 
+  setupOwner(payload: { setupKey: string; username: string; email: string; password: string }): Promise<{ success: boolean; username: string }> {
+    return apiRequest('/api/auth/setup-owner', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
   async logout(): Promise<void> {
     try {
       await apiRequest('/api/auth/logout', { method: 'POST' });
@@ -93,7 +100,7 @@ export const portalApi = {
     devicesMax: number;
     prefix: string;
     idempotencyKey?: string;
-  }): Promise<{ keys: string[]; totalCost: number; remainingBalance: number }> {
+  }): Promise<{ keys: string[]; totalCostUsd: number; remainingBalanceUsd: number }> {
     return apiRequest('/api/keys/generate', {
       method: 'POST',
       body: JSON.stringify(payload)
@@ -131,12 +138,22 @@ export const portalApi = {
     });
   },
 
+  reviewBuyerOrder(payload: {
+    orderId: string;
+    decision: 'COMPLETED' | 'REJECTED';
+  }): Promise<{ success: boolean; key?: string }> {
+    return apiRequest('/api/admin/action', {
+      method: 'POST',
+      body: JSON.stringify({ type: 'review_order', ...payload })
+    });
+  },
+
   createAccount(payload: {
     username: string;
     email: string;
     password: string;
     role: 'reseller' | 'admin';
-    initialBalance: number;
+    initialBalanceUsd: number;
     permissions: AccountPermissions;
   }): Promise<{ success: boolean }> {
     return apiRequest('/api/accounts/manage', {
@@ -152,10 +169,10 @@ export const portalApi = {
     });
   },
 
-  adjustBalance(targetUsername: string, amount: number, mode: 'add' | 'set'): Promise<{ success: boolean }> {
+  adjustBalance(targetUsername: string, amountUsd: number, mode: 'add' | 'set'): Promise<{ success: boolean }> {
     return apiRequest('/api/accounts/manage', {
       method: 'POST',
-      body: JSON.stringify({ type: 'balance', targetUsername, amount, mode })
+      body: JSON.stringify({ type: 'balance', targetUsername, amountUsd, mode })
     });
   },
 
@@ -204,7 +221,7 @@ export const portalApi = {
   verifyBuyerKey(licenseKey: string): Promise<{
     valid: boolean;
     key: string;
-    game: string;
+    productName: string;
     plan: string;
     status: string;
     expiresAt: string | null;

@@ -37,8 +37,8 @@ export async function POST(request: Request): Promise<Response> {
     return jsonResponse({
       success: true,
       keys: result.keys,
-      totalCost: result.totalCost,
-      remainingBalance: result.remainingBalance,
+      totalCostUsd: result.totalCostUsd,
+      remainingBalanceUsd: result.remainingBalanceUsd,
       product: result.product,
       plan: result.plan,
       idempotent: result.idempotent

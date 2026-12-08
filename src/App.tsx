@@ -40,7 +40,7 @@ const EMPTY_BOOTSTRAP: PortalBootstrapPayload = {
     notifyOnKeyMint: true,
     notifyOnDeposit: true,
     notifyOnLowBalance: true,
-    lowBalanceThresholdInr: 100,
+    lowBalanceThresholdUsd: 2,
     welcomeMessage: ''
   },
   system: {
@@ -148,7 +148,18 @@ export const App: React.FC = () => {
     return (
       <div className="mc-shell">
         <LoginPage
+          needsOwnerSetup={Boolean(data.needsOwnerSetup)}
           onLogin={handleLogin}
+          onSetupOwner={async (payload) => {
+            try {
+              await portalApi.setupOwner(payload);
+              notify('success', 'Root Owner initialized');
+              return true;
+            } catch (err) {
+              notify('error', err instanceof Error ? err.message : 'Setup failed');
+              return false;
+            }
+          }}
           onEnterBuyer={() => {
             setBuyerMode(true);
             setRoleView('buyer');
@@ -163,14 +174,14 @@ export const App: React.FC = () => {
   const effectiveRoleView: PortalRole = hasSession ? roleView : 'buyer';
   const currentUser = data.user;
   const pendingDeposits = data.deposits.filter((d) => d.status === 'PENDING').length;
+  const pendingOrders = data.buyerOrders.filter((o) => o.status === 'PENDING').length;
 
   return (
     <div className="mc-shell">
       <TopBar
         roleView={effectiveRoleView}
         actualRole={currentUser?.role}
-        balanceInr={currentUser?.balance ?? 0}
-        usdtRate={data.system.usdtToInrRate}
+        balanceUsd={currentUser?.balanceUsd ?? 0}
         activeTheme={theme}
         alerts={data.activities.slice(0, 6).map((a) => ({ id: a.id, title: a.title, detail: a.details }))}
         onNavigate={setActivePage}
@@ -185,7 +196,7 @@ export const App: React.FC = () => {
         roleView={effectiveRoleView}
         activePage={activePage}
         permissions={currentUser?.permissions}
-        pendingDepositsCount={pendingDeposits}
+        pendingDepositsCount={pendingDeposits + pendingOrders}
         onSelectPage={setActivePage}
         onSwitchRoleView={(next) => {
           setRoleView(next);
@@ -347,7 +358,7 @@ export const App: React.FC = () => {
         {currentUser && activePage === 'sub-sellers' && (
           <SubSellersView
             subSellers={data.accounts}
-            parentBalance={currentUser.balance}
+            parentBalance={currentUser.balanceUsd}
             onCreateAccount={async (payload) => {
               try {
                 await portalApi.createAccount(payload);
@@ -412,7 +423,7 @@ export const App: React.FC = () => {
             {activePage === 'admin-accounts' && (
               <AdminAccountsView
                 accounts={data.accounts}
-                isRootOwner={currentUser.username.toLowerCase() === 'debajoyti'}
+                isRootOwner={currentUser.role === 'owner'}
                 onCreateAccount={async (payload) => {
                   try {
                     await portalApi.createAccount(payload);
@@ -474,11 +485,21 @@ export const App: React.FC = () => {
             {activePage === 'admin-deposits' && (
               <AdminDepositsView
                 deposits={data.deposits}
+                buyerOrders={data.buyerOrders}
                 onReviewDeposit={async (depositId, decision) => {
                   try {
                     await portalApi.reviewDeposit({ depositId, decision });
                     await refreshPortal();
                     notify('success', `Deposit ${decision.toLowerCase()}`);
+                  } catch (err) {
+                    notify('error', err instanceof Error ? err.message : 'Failed');
+                  }
+                }}
+                onReviewOrder={async (orderId, decision) => {
+                  try {
+                    const res = await portalApi.reviewBuyerOrder({ orderId, decision });
+                    await refreshPortal();
+                    notify('success', res.key ? `Issued ${res.key}` : `Order ${decision.toLowerCase()}`);
                   } catch (err) {
                     notify('error', err instanceof Error ? err.message : 'Failed');
                   }

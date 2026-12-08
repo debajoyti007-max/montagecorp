@@ -1,46 +1,32 @@
 import {
-  DEFAULT_SYSTEM_CONFIG,
   normalizePlatform,
+  normalizeProductVariants,
   roundMoney,
-  type BuyerOrderRecord,
   type ProductItem,
   type SystemConfig
 } from '../_lib/portalConfig.js';
 import {
   errorResponse,
   formatLicenseKey,
-  getBuyerOrders,
-  getSysConfig,
-  isInDownline,
-  isRootOwner,
   jsonResponse,
+  loadSystemConfig,
   readJsonBody,
   resolveSessionAccount,
   sbFetch,
-  sbRpc,
-  setSysConfig,
-  type DbAccountRow
+  sbRpc
 } from '../_lib/supabase.js';
-
-interface DbPaymentRow {
-  id: string;
-  payment_id: string;
-  username: string;
-  amount: number | string;
-  status: string;
-  metadata: Record<string, unknown> | null;
-}
 
 export async function POST(request: Request): Promise<Response> {
   try {
     const actor = await resolveSessionAccount(request);
-    if (!actor || (actor.role !== 'owner' && actor.role !== 'admin' && !isRootOwner(actor))) {
+    if (!actor || (actor.role !== 'owner' && actor.role !== 'admin')) {
       return errorResponse('Forbidden: Admin or Owner access required.', 403);
     }
 
     const body = await readJsonBody<{
-      type?: 'review_deposit' | 'save_product' | 'save_system';
+      type?: 'review_deposit' | 'review_order' | 'save_product' | 'save_system';
       depositId?: string;
+      orderId?: string;
       decision?: 'COMPLETED' | 'REJECTED';
       product?: ProductItem;
       system?: Partial<SystemConfig>;
@@ -53,104 +39,34 @@ export async function POST(request: Request): Promise<Response> {
         return errorResponse('Deposit ID and valid decision (COMPLETED/REJECTED) required.', 400);
       }
 
-      const rows = await sbFetch<DbPaymentRow[]>(
-        `/rest/v1/rymon_payments?id=eq.${encodeURIComponent(depositId)}&select=id,payment_id,username,amount,status,metadata&limit=1`
-      );
-      const dep = Array.isArray(rows) ? rows[0] : null;
-      if (!dep) return errorResponse('Deposit request not found.', 404);
-      if (String(dep.status).toUpperCase() !== 'PENDING') {
-        return errorResponse(`Deposit already processed (${dep.status}).`, 409);
+      const res = await sbRpc<{ success?: boolean; error?: string; status?: string }>('rpc_montage_review_deposit', {
+        p_actor_username: actor.username,
+        p_deposit_id: depositId,
+        p_decision: decision
+      });
+      if (!res?.success) return errorResponse(res?.error || 'Failed reviewing deposit.', 400);
+      return jsonResponse({ success: true, status: res.status });
+    }
+
+    if (body.type === 'review_order') {
+      const orderId = typeof body.orderId === 'string' ? body.orderId.trim() : '';
+      const decision = body.decision === 'COMPLETED' ? 'COMPLETED' : body.decision === 'REJECTED' ? 'REJECTED' : null;
+      if (!orderId || !decision) {
+        return errorResponse('Order ID and valid decision required.', 400);
       }
 
-      const meta = dep.metadata && typeof dep.metadata === 'object' ? dep.metadata : {};
-      const isBuyerOrder = meta.type === 'buyer_order';
-
-      if (!isRootOwner(actor) && actor.role !== 'owner' && !isBuyerOrder) {
-        const allAccounts = await sbFetch<DbAccountRow[]>(
-          '/rest/v1/rymon_accounts?select=username,uplink&limit=500'
-        );
-        if (!isInDownline(allAccounts, actor.username, dep.username, false)) {
-          return errorResponse('Power restriction: Deposit belongs to an account outside your downline.', 403);
-        }
-      }
-
-      const claimed = await sbFetch<DbPaymentRow[]>(
-        `/rest/v1/rymon_payments?id=eq.${encodeURIComponent(dep.id)}&status=eq.PENDING`,
+      const licenseKey = decision === 'COMPLETED' ? formatLicenseKey('MONTAGE') : '';
+      const res = await sbRpc<{ success?: boolean; error?: string; status?: string }>(
+        'rpc_montage_review_buyer_order',
         {
-          method: 'PATCH',
-          headers: { Prefer: 'return=representation' },
-          body: JSON.stringify({ status: decision })
+          p_actor_username: actor.username,
+          p_order_id: orderId,
+          p_decision: decision,
+          p_license_key: licenseKey
         }
       );
-      if (!Array.isArray(claimed) || claimed.length === 0) {
-        return errorResponse('Deposit was already processed concurrently.', 409);
-      }
-
-      if (decision === 'COMPLETED') {
-        if (isBuyerOrder) {
-          const game = typeof meta.game === 'string' && meta.game ? meta.game : 'Free Fire MAX';
-          const plan = typeof meta.planSlot === 'string' && meta.planSlot ? meta.planSlot : '1 Day';
-          const issuedKey = formatLicenseKey('MONTAGE');
-          const nowIso = new Date().toISOString();
-
-          await sbFetch('/rest/v1/rymon_licenses', {
-            method: 'POST',
-            headers: { Prefer: 'return=minimal' },
-            body: JSON.stringify({
-              license_key: issuedKey,
-              game,
-              plan_duration: plan,
-              creator_username: actor.username,
-              devices_used: 0,
-              devices_max: 1,
-              device_hwid: '',
-              status: 'WAITING',
-              is_paused: false,
-              created_at: nowIso,
-              updated_at: nowIso
-            })
-          });
-
-          const orders = await getBuyerOrders();
-          const updatedOrders: BuyerOrderRecord[] = orders.map((o) =>
-            o.id === dep.payment_id ? { ...o, key: issuedKey } : o
-          );
-          await setSysConfig('montage_buyer_orders', updatedOrders.slice(0, 200));
-
-          await sbFetch('/rest/v1/rymon_activities', {
-            method: 'POST',
-            headers: { Prefer: 'return=minimal' },
-            body: JSON.stringify({
-              title: 'Buyer Order Fulfilled',
-              event_type: 'BUYER_ORDER',
-              game,
-              details: `Order ${dep.payment_id} approved -> ${issuedKey}`,
-              actor_username: actor.username,
-              status: 'SUCCESS'
-            })
-          }).catch((err) => console.error('Order activity log warning:', err));
-        } else {
-          const creditInr = roundMoney(Number(dep.amount) || 0);
-          const rpcRes = await sbRpc<{ success?: boolean; error?: string }>('rpc_rymon_topup_balance', {
-            p_target_username: dep.username,
-            p_amount: creditInr,
-            p_mode: 'add',
-            p_actor_username: actor.username,
-            p_session_token: actor.sessionToken
-          });
-
-          if (!rpcRes?.success) {
-            await sbFetch(`/rest/v1/rymon_payments?id=eq.${encodeURIComponent(dep.id)}`, {
-              method: 'PATCH',
-              headers: { Prefer: 'return=minimal' },
-              body: JSON.stringify({ status: 'PENDING' })
-            }).catch((rollbackErr) => console.error('Deposit status rollback error:', rollbackErr));
-            return errorResponse(rpcRes?.error || 'Failed to credit target wallet balance.', 400);
-          }
-        }
-      }
-
-      return jsonResponse({ success: true, status: decision });
+      if (!res?.success) return errorResponse(res?.error || 'Failed reviewing order.', 400);
+      return jsonResponse({ success: true, status: res.status, key: licenseKey });
     }
 
     if (body.type === 'save_product') {
@@ -162,8 +78,8 @@ export async function POST(request: Request): Promise<Response> {
       const cleanName = p.name.trim();
       const cleanId =
         typeof p.id === 'string' && p.id.trim()
-          ? p.id.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_')
-          : cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '_');
+          ? p.id.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '-')
+          : cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
 
       const sanitized: ProductItem = {
         id: cleanId,
@@ -172,41 +88,33 @@ export async function POST(request: Request): Promise<Response> {
         version: typeof p.version === 'string' && p.version.trim() ? p.version.trim() : '1.0.0',
         downloadUrl: typeof p.downloadUrl === 'string' ? p.downloadUrl.trim() : '',
         status: p.status === 'MAINTENANCE' || p.status === 'INACTIVE' ? p.status : 'ACTIVE',
-        variants: Array.isArray(p.variants) && p.variants.length > 0
-          ? p.variants.map((v, idx) => {
-              const price = Math.max(0, roundMoney(Number(v.priceInr) || 0));
-              const slot = typeof v.slot === 'string' && v.slot.trim() ? v.slot.trim() : `Slot ${idx + 1}`;
-              return {
-                id: typeof v.id === 'string' && v.id.trim() ? v.id.trim() : `var-${idx}`,
-                slot,
-                label: `${slot} — ₹${Math.round(price)}`,
-                days: Math.max(0, Number(v.days) || 1),
-                priceInr: price
-              };
-            })
-          : []
+        variants: normalizeProductVariants(p.variants)
       };
 
-      const meta = await getSysConfig<{ products?: ProductItem[] }>('montage_catalog_meta', { products: [] });
-      const current = Array.isArray(meta?.products) ? meta.products : [];
-      const idx = current.findIndex((item) => item.id === sanitized.id || item.name.toLowerCase() === cleanName.toLowerCase());
-      const nextList = [...current];
-      if (idx >= 0) {
-        nextList[idx] = sanitized;
-      } else {
-        nextList.push(sanitized);
-      }
-      await setSysConfig('montage_catalog_meta', { products: nextList });
+      await sbFetch('/rest/v1/montage_products?on_conflict=id', {
+        method: 'POST',
+        headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify({
+          id: sanitized.id,
+          name: sanitized.name,
+          platform: sanitized.platform,
+          version: sanitized.version,
+          download_url: sanitized.downloadUrl,
+          status: sanitized.status,
+          variants: sanitized.variants,
+          updated_at: new Date().toISOString()
+        })
+      });
 
       return jsonResponse({ success: true, product: sanitized });
     }
 
     if (body.type === 'save_system') {
-      if (actor.role !== 'owner' && !isRootOwner(actor)) {
+      if (actor.role !== 'owner') {
         return errorResponse('Only Owners can modify global gateway and rate settings.', 403);
       }
       const patch = body.system ?? {};
-      const existing = await getSysConfig<SystemConfig>('montage_system_settings', DEFAULT_SYSTEM_CONFIG);
+      const existing = await loadSystemConfig();
       const next: SystemConfig = {
         brandName: typeof patch.brandName === 'string' && patch.brandName.trim() ? patch.brandName.trim() : existing.brandName,
         apiBaseUrl: typeof patch.apiBaseUrl === 'string' ? patch.apiBaseUrl.trim() : existing.apiBaseUrl,
@@ -223,7 +131,17 @@ export async function POST(request: Request): Promise<Response> {
         maintenanceMode:
           typeof patch.maintenanceMode === 'boolean' ? patch.maintenanceMode : existing.maintenanceMode
       };
-      await setSysConfig('montage_system_settings', next);
+
+      await sbFetch('/rest/v1/montage_config?on_conflict=key', {
+        method: 'POST',
+        headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify({
+          key: 'system_settings',
+          value: next,
+          updated_at: new Date().toISOString()
+        })
+      });
+
       return jsonResponse({ success: true, system: next });
     }
 

@@ -7,8 +7,7 @@ import { BellIcon, MenuIcon, PaletteIcon, WalletIcon } from './Icons.tsx';
 interface TopBarProps {
   roleView: PortalRole;
   actualRole?: PortalRole;
-  balanceInr: number;
-  usdtRate: number;
+  balanceUsd: number;
   activeTheme: ThemeId;
   alerts: { id: string; title: string; detail: string }[];
   onNavigate: (page: NavPage) => void;
@@ -19,8 +18,7 @@ interface TopBarProps {
 export const TopBar: React.FC<TopBarProps> = ({
   roleView,
   actualRole,
-  balanceInr,
-  usdtRate,
+  balanceUsd,
   activeTheme,
   alerts,
   onNavigate,
@@ -28,22 +26,22 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenMenu
 }) => {
   const [openPopover, setOpenPopover] = useState<'none' | 'notifications' | 'theme'>('none');
-  const [displayBalance, setDisplayBalance] = useState<number>(balanceInr);
-  const balanceObjRef = useRef<{ val: number }>({ val: balanceInr });
+  const [displayBalance, setDisplayBalance] = useState<number>(balanceUsd);
+  const balanceObjRef = useRef<{ val: number }>({ val: balanceUsd });
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const obj = balanceObjRef.current;
     const ctx = gsap.context(() => {
       gsap.to(obj, {
-        val: balanceInr,
+        val: balanceUsd,
         duration: 0.4,
         ease: 'power2.out',
         onUpdate: () => setDisplayBalance(obj.val)
       });
     });
     return () => ctx.revert();
-  }, [balanceInr]);
+  }, [balanceUsd]);
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -54,8 +52,6 @@ export const TopBar: React.FC<TopBarProps> = ({
     document.addEventListener('mousedown', handleOutside);
     return () => document.removeEventListener('mousedown', handleOutside);
   }, []);
-
-  const usdEq = usdtRate > 0 ? displayBalance / usdtRate : 0;
 
   return (
     <header className="topbar" ref={containerRef}>
@@ -88,8 +84,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         ) : (
           <button type="button" className="wallet-pill tabular" onClick={() => onNavigate('add-balance')}>
             <WalletIcon size={15} />
-            <span>₹{displayBalance.toFixed(0)}</span>
-            <span style={{ color: 'var(--ink-dim)', fontSize: 11 }}>· ${usdEq.toFixed(2)}</span>
+            <span>${displayBalance.toFixed(2)}</span>
           </button>
         )}
       </div>

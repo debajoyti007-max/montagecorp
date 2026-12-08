@@ -2,9 +2,8 @@ import crypto from 'node:crypto';
 import { computeDepositAmounts, resolveTierForDeposit } from './_lib/portalConfig.js';
 import {
   errorResponse,
-  isRootOwner,
   jsonResponse,
-  loadPortalCatalogAndSettings,
+  loadSystemConfig,
   readJsonBody,
   resolveSessionAccount,
   sbFetch
@@ -17,7 +16,7 @@ export async function POST(request: Request): Promise<Response> {
       return errorResponse('Unauthorized: Please sign in again.', 401);
     }
 
-    if (!isRootOwner(actor) && actor.role !== 'owner' && !actor.permissions.deposits && !actor.permissions.addBalance) {
+    if (actor.role !== 'owner' && !actor.permissions.deposits && !actor.permissions.addBalance) {
       return errorResponse('Permission denied: Deposits are disabled on this account.', 403);
     }
 
@@ -41,48 +40,38 @@ export async function POST(request: Request): Promise<Response> {
     const method = methodRaw === 'USDT (TRC20)' || methodRaw === 'TRC20' ? 'USDT (TRC20)' : 'UPI';
 
     const existing = await sbFetch<{ id: string }[]>(
-      `/rest/v1/rymon_payments?order_id=eq.${encodeURIComponent(utr)}&select=id&limit=1`
+      `/rest/v1/montage_deposits?utr=eq.${encodeURIComponent(utr)}&select=id&limit=1`
     );
     if (Array.isArray(existing) && existing.length > 0) {
       return errorResponse('This payment reference / UTR has already been submitted.', 409);
     }
 
-    const { system } = await loadPortalCatalogAndSettings();
-    const { payableInr, creditInr } = computeDepositAmounts(serverTier, system.usdtToInrRate);
+    const system = await loadSystemConfig();
+    const { payUsd, creditUsd, payableInr } = computeDepositAmounts(serverTier, system.usdtToInrRate);
     const paymentId = `MC_DEP_${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
 
-    await sbFetch('/rest/v1/rymon_payments', {
+    await sbFetch('/rest/v1/montage_deposits', {
       method: 'POST',
       headers: { Prefer: 'return=minimal' },
       body: JSON.stringify({
         payment_id: paymentId,
-        order_id: utr,
-        signature: `montage:${serverTier.id}`,
         username: actor.username,
-        amount: creditInr,
-        currency: method === 'UPI' ? 'INR' : 'USDT',
-        status: 'PENDING',
-        actor_email: actor.email || '',
-        metadata: {
-          type: 'seller_deposit',
-          tierId: serverTier.id,
-          payUsd: serverTier.payUsd,
-          creditUsd: serverTier.creditUsd,
-          payableInr,
-          creditInr,
-          method,
-          utr
-        }
+        pay_usd: payUsd,
+        credit_usd: creditUsd,
+        payable_inr: payableInr,
+        method,
+        utr,
+        status: 'PENDING'
       })
     });
 
-    await sbFetch('/rest/v1/rymon_activities', {
+    await sbFetch('/rest/v1/montage_activities', {
       method: 'POST',
       headers: { Prefer: 'return=minimal' },
       body: JSON.stringify({
         title: 'Deposit Submitted',
         event_type: 'DEPOSIT',
-        details: `${method} · Pay ₹${payableInr} -> Credit ₹${creditInr} · Ref ${utr}`,
+        details: `${method} · Pay $${payUsd.toFixed(2)} (₹${payableInr.toFixed(2)}) -> Credit $${creditUsd.toFixed(2)} · Ref ${utr}`,
         actor_username: actor.username,
         status: 'PENDING'
       })

@@ -1,12 +1,14 @@
-import { extractBearerToken, jsonResponse, sbRpc } from '../_lib/supabase.js';
+import { extractBearerToken, jsonResponse, sbFetch } from '../_lib/supabase.js';
 
 export async function POST(request: Request): Promise<Response> {
   const token = extractBearerToken(request);
   if (token) {
     try {
-      await sbRpc('rpc_rymon_logout', { p_session_token: token });
+      await sbFetch(`/rest/v1/montage_sessions?session_token=eq.${encodeURIComponent(token)}`, {
+        method: 'DELETE'
+      });
     } catch (err) {
-      console.error('rpc_rymon_logout warning:', err);
+      console.error('POST /api/auth/logout cleanup warning:', err);
     }
   }
   return jsonResponse({ success: true });

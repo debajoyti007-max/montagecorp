@@ -1,7 +1,6 @@
 import {
   errorResponse,
   extractBearerToken,
-  isRootOwner,
   jsonResponse,
   mintLicenseKeys,
   readJsonBody,
@@ -20,14 +19,14 @@ export async function POST(request: Request): Promise<Response> {
       return errorResponse('Invalid or revoked Bearer API key.', 401);
     }
 
-    if (!isRootOwner(actor) && actor.role !== 'owner' && !actor.permissions.apiAccess) {
+    if (actor.role !== 'owner' && !actor.permissions.apiAccess) {
       return errorResponse('Forbidden: API access is disabled on this account.', 403);
     }
 
     const body = await readJsonBody<{
       product_id?: string;
       productId?: string;
-      game?: string;
+      product?: string;
       duration_id?: number | string;
       plan?: string;
       planSlot?: string;
@@ -50,7 +49,7 @@ export async function POST(request: Request): Promise<Response> {
 
     const result = await mintLicenseKeys({
       actor,
-      productId: body.product_id || body.productId || body.game,
+      productId: body.product_id || body.productId || body.product,
       planSlot: body.plan || body.planSlot,
       durationId: parsedDurationId,
       quantity: body.quantity !== undefined ? Number(body.quantity) : 1,
@@ -67,8 +66,8 @@ export async function POST(request: Request): Promise<Response> {
       quantity: result.keys.length,
       key: result.keys[0] ?? '',
       keys: result.keys,
-      total_cost: result.totalCost,
-      remaining_balance: result.remainingBalance
+      total_cost_usd: result.totalCostUsd,
+      remaining_balance_usd: result.remainingBalanceUsd
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'API key generation failed.';

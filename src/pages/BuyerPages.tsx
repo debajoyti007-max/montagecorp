@@ -15,7 +15,7 @@ export const BuyerStoreView: React.FC<{
   onNotify: (kind: 'success' | 'error' | 'info', msg: string) => void;
 }> = ({ products, system, onPlaceOrder, onNotify }) => {
   const active = products.filter((p) => p.status === 'ACTIVE');
-  const [selected, setSelected] = useState<{ product: ProductItem; planSlot: string; priceInr: number } | null>(null);
+  const [selected, setSelected] = useState<{ product: ProductItem; planSlot: string; priceUsd: number } | null>(null);
   const [email, setEmail] = useState('');
   const [refId, setRefId] = useState('');
   const [method, setMethod] = useState<'UPI' | 'USDT (TRC20)'>('UPI');
@@ -58,7 +58,7 @@ export const BuyerStoreView: React.FC<{
         <div className="cyber-frame glow-edge" style={{ marginBottom: 16 }}>
           <div className="page-split-head" style={{ marginBottom: 8 }}>
             <strong style={{ color: receipt.key === 'PENDING_REVIEW' ? 'var(--amber)' : '#49e6a8' }}>
-              {receipt.key === 'PENDING_REVIEW' ? `Order Queued · ${receipt.game}` : `Key Issued · ${receipt.game}`}
+              {receipt.key === 'PENDING_REVIEW' ? `Order Queued · ${receipt.productName}` : `Key Issued · ${receipt.productName}`}
             </strong>
             <button
               type="button"
@@ -93,11 +93,11 @@ export const BuyerStoreView: React.FC<{
                   type="button"
                   className="data-row"
                   style={{ cursor: 'pointer', width: '100%', textAlign: 'left' }}
-                  onClick={() => setSelected({ product: prod, planSlot: v.slot, priceInr: v.priceInr })}
+                  onClick={() => setSelected({ product: prod, planSlot: v.slot, priceUsd: v.priceUsd })}
                 >
                   <span style={{ fontSize: 13, fontWeight: 600 }}>{v.slot}</span>
                   <span className="mono-code tabular" style={{ color: 'var(--accent-strong)', fontWeight: 700 }}>
-                    ₹{v.priceInr}
+                    ${v.priceUsd.toFixed(2)} · ₹{(v.priceUsd * system.usdtToInrRate).toFixed(0)}
                   </span>
                 </button>
               ))}
@@ -127,7 +127,9 @@ export const BuyerStoreView: React.FC<{
               </div>
               <div className="summary-row">
                 <span className="label">Total:</span>
-                <span className="val amber tabular">₹{selected.priceInr}</span>
+                <span className="val amber tabular">
+                  ${selected.priceUsd.toFixed(2)} USDT · ₹{(selected.priceUsd * system.usdtToInrRate).toFixed(0)}
+                </span>
               </div>
             </div>
             <div className="field-group">
@@ -159,7 +161,7 @@ export const BuyerVerifyView: React.FC<{
   onVerify: (key: string) => Promise<{
     valid: boolean;
     key: string;
-    game: string;
+    productName: string;
     plan: string;
     status: string;
     expiresAt: string | null;
@@ -201,7 +203,7 @@ export const BuyerVerifyView: React.FC<{
           <input
             type="text"
             className="text-input mono-code"
-            placeholder="MONTAGE-FF-XXXX-XXXX"
+            placeholder="MONTAGE-XXXX-XXXX-XXXX"
             value={keyInput}
             onChange={(e) => setKeyInput(e.target.value)}
             required
@@ -219,7 +221,7 @@ export const BuyerVerifyView: React.FC<{
             <span className={`status-pill ${result.status.toLowerCase()}`}>{result.status}</span>
           </div>
           <div className="summary-box">
-            <div className="summary-row"><span className="label">Product</span><span className="val">{result.game}</span></div>
+            <div className="summary-row"><span className="label">Product</span><span className="val">{result.productName}</span></div>
             <div className="summary-row"><span className="label">Plan</span><span className="val">{result.plan}</span></div>
             <div className="summary-row"><span className="label">Devices</span><span className="val tabular">{result.devicesUsed}/{result.devicesMax}</span></div>
             <div className="summary-row"><span className="label">Expiry</span><span className="val">{result.expiresAt ? new Date(result.expiresAt).toLocaleDateString() : 'Unactivated'}</span></div>
@@ -293,9 +295,9 @@ export const BuyerOrdersView: React.FC<{
             <div key={o.id} className="data-row">
               <div>
                 <div className="mono-code" style={{ fontWeight: 700, color: '#8ee0ff' }}>{o.key}</div>
-                <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>{o.game} · {o.planDuration} · {o.buyerEmail}</div>
+                <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>{o.productName} · {o.planDuration} · {o.status}</div>
               </div>
-              <span className="mono-code tabular">₹{o.amountInr}</span>
+              <span className="mono-code tabular">${o.amountUsd.toFixed(2)}</span>
             </div>
           ))}
         </div>

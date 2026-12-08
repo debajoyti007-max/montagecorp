@@ -3,11 +3,16 @@ import gsap from 'gsap';
 import { BoltIcon, LockIcon } from '../components/Icons.tsx';
 
 interface LoginPageProps {
+  needsOwnerSetup?: boolean;
   onLogin: (username: string, password: string) => Promise<void>;
+  onSetupOwner?: (payload: { setupKey: string; username: string; email: string; password: string }) => Promise<boolean>;
   onEnterBuyer: () => void;
 }
 
-export const LoginPage: React.FC<LoginPageProps> = ({ onLogin, onEnterBuyer }) => {
+export const LoginPage: React.FC<LoginPageProps> = ({ needsOwnerSetup, onLogin, onSetupOwner, onEnterBuyer }) => {
+  const [setupMode, setSetupMode] = useState(false);
+  const [setupKey, setSetupKey] = useState('');
+  const [email, setEmail] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -30,7 +35,16 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLogin, onEnterBuyer }) =
     if (!username.trim() || !password) return;
     setBusy(true);
     try {
-      await onLogin(username.trim(), password);
+      if (setupMode && onSetupOwner) {
+        const ok = await onSetupOwner({ setupKey: setupKey.trim(), username: username.trim(), email: email.trim(), password });
+        if (ok) {
+          setSetupMode(false);
+          setSetupKey('');
+          await onLogin(username.trim(), password);
+        }
+      } else {
+        await onLogin(username.trim(), password);
+      }
     } finally {
       setBusy(false);
     }
@@ -44,10 +58,36 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLogin, onEnterBuyer }) =
             <span className="brand-mark-dot" />
             <span>MONTAGE CORPORATION</span>
           </h1>
-          <p>SELLER &amp; ADMIN ACCESS</p>
+          <p>{setupMode ? 'INITIALIZE ROOT OWNER' : 'SELLER & ADMIN ACCESS'}</p>
         </div>
 
         <form className="cyber-frame glow-edge" onSubmit={handleSubmit}>
+          {setupMode && (
+            <>
+              <div className="field-group">
+                <label className="field-label">SETUP KEY</label>
+                <input
+                  type="password"
+                  className="text-input mono-code"
+                  placeholder="Configured setup key"
+                  value={setupKey}
+                  onChange={(e) => setSetupKey(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="field-group">
+                <label className="field-label">OWNER EMAIL</label>
+                <input
+                  type="email"
+                  className="text-input"
+                  placeholder="admin@montagecorp.com"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                />
+              </div>
+            </>
+          )}
+
           <div className="field-group">
             <label className="field-label">USERNAME</label>
             <input
@@ -76,8 +116,19 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLogin, onEnterBuyer }) =
 
           <button type="submit" className="btn-primary" disabled={busy}>
             <LockIcon size={14} />
-            <span>{busy ? 'Signing in...' : 'Sign In'}</span>
+            <span>{busy ? 'Working...' : setupMode ? 'Create Root Owner' : 'Sign In'}</span>
           </button>
+
+          {needsOwnerSetup && (
+            <button
+              type="button"
+              className="btn-ghost"
+              style={{ width: '100%', height: 38, justifyContent: 'center', marginTop: 10 }}
+              onClick={() => setSetupMode((m) => !m)}
+            >
+              <span>{setupMode ? 'Back to Sign In' : 'First-Time Root Owner Setup'}</span>
+            </button>
+          )}
 
           <div className="drawer-divider" style={{ margin: '16px 0' }} />
 
