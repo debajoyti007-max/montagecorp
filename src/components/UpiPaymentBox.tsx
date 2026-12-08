@@ -92,6 +92,15 @@ export const UpiPaymentBox: React.FC<UpiPaymentBoxProps> = ({
   const phonepeHref = buildAndroidUpiIntentUri('phonepe', upiUri);
   const gpayHref = buildAndroidUpiIntentUri('gpay', upiUri);
   const paytmHref = buildAndroidUpiIntentUri('paytm', upiUri);
+  const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
+
+  const handleUpiAppClick = (e: React.MouseEvent<HTMLAnchorElement>, appName: string) => {
+    if (!isAndroid) {
+      e.preventDefault();
+      navigator.clipboard.writeText(upiUri).catch(() => {});
+      onNotify?.('info', `Copied ${appName} UPI payment link — scan the QR above with PhonePe/GPay.`);
+    }
+  };
 
   return (
     <div className="upi-qr-shell">
@@ -193,16 +202,16 @@ export const UpiPaymentBox: React.FC<UpiPaymentBoxProps> = ({
         {!compact && (
           <>
             <div className="upi-app-row">
-              <a href={phonepeHref} className="upi-app-btn phonepe">
+              <a href={phonepeHref} onClick={(e) => handleUpiAppClick(e, 'PhonePe')} className="upi-app-btn phonepe">
                 PhonePe
               </a>
-              <a href={gpayHref} className="upi-app-btn gpay">
+              <a href={gpayHref} onClick={(e) => handleUpiAppClick(e, 'Google Pay')} className="upi-app-btn gpay">
                 GPay
               </a>
-              <a href={paytmHref} className="upi-app-btn paytm">
+              <a href={paytmHref} onClick={(e) => handleUpiAppClick(e, 'Paytm')} className="upi-app-btn paytm">
                 Paytm
               </a>
-              <a href={upiUri} className="upi-app-btn generic">
+              <a href={upiUri} onClick={(e) => handleUpiAppClick(e, 'UPI')} className="upi-app-btn generic">
                 Any UPI App
               </a>
             </div>
