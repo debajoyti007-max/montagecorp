@@ -11,12 +11,14 @@ import { POST as keysActionPost } from './_routes/keys/action.js';
 import { POST as keysGeneratePost } from './_routes/keys/generate.js';
 import { POST as youpiWebhookPost } from './_routes/payments/youpi-webhook.js';
 import { POST as portalSettingsPost } from './_routes/portal/settings.js';
+import { GET as portalPublicGet } from './_routes/portal/public.js';
 import { GET as portalStateGet } from './_routes/portal/state.js';
 import { GET as v1CatalogGet } from './_routes/v1/catalog.js';
 
 type RouteHandler = (request: Request) => Promise<Response>;
 
 const GET_ROUTES = new Map<string, RouteHandler>([
+  ['portal/public', portalPublicGet],
   ['portal/state', portalStateGet],
   ['v1/catalog', v1CatalogGet]
 ]);

@@ -1,8 +1,4 @@
 import { useEffect } from 'react';
-import gsap from 'gsap';
-import { ScrambleTextPlugin } from 'gsap/ScrambleTextPlugin';
-
-gsap.registerPlugin(ScrambleTextPlugin);
 
 export function prefersReducedMotion(): boolean {
   if (typeof window === 'undefined' || !window.matchMedia) return false;
@@ -14,31 +10,46 @@ export function scrambleRevealKeys(container: HTMLElement | null, keys: string[]
     return () => undefined;
   }
 
-  const nodes = Array.from(container.querySelectorAll<HTMLElement>('[data-mint-key]'));
-  if (nodes.length === 0) return () => undefined;
+  let aborted = false;
+  let revertFn: (() => void) | undefined;
 
-  const ctx = gsap.context(() => {
-    nodes.forEach((node, index) => {
-      const targetText = keys[index] ?? node.textContent ?? '';
-      gsap.fromTo(
-        node,
-        { opacity: 0.45 },
-        {
-          opacity: 1,
-          duration: 0.36,
-          delay: index * 0.04,
-          ease: 'power2.out',
-          scrambleText: {
-            text: targetText,
-            chars: '0123456789ABCDEFGHJKLMNPQRSTUVWXYZ-',
-            speed: 0.55
-          }
-        }
-      );
-    });
-  }, container);
+  void Promise.all([import('gsap'), import('gsap/ScrambleTextPlugin')])
+    .then(([gsapMod, scrambleMod]) => {
+      if (aborted) return;
+      const gsapInstance = gsapMod.default;
+      gsapInstance.registerPlugin(scrambleMod.ScrambleTextPlugin);
+      const nodes = Array.from(container.querySelectorAll<HTMLElement>('[data-mint-key]'));
+      if (nodes.length === 0) return;
 
-  return () => ctx.revert();
+      const ctx = gsapInstance.context(() => {
+        nodes.forEach((node, index) => {
+          const targetText = keys[index] ?? node.textContent ?? '';
+          gsapInstance.fromTo(
+            node,
+            { opacity: 0.45 },
+            {
+              opacity: 1,
+              duration: 0.36,
+              delay: index * 0.04,
+              ease: 'power2.out',
+              scrambleText: {
+                text: targetText,
+                chars: '0123456789ABCDEFGHJKLMNPQRSTUVWXYZ-',
+                speed: 0.55
+              }
+            }
+          );
+        });
+      }, container);
+
+      revertFn = () => ctx.revert();
+    })
+    .catch(() => {});
+
+  return () => {
+    aborted = true;
+    revertFn?.();
+  };
 }
 
 export function useEscapeKey(active: boolean, onEscape: () => void): void {
@@ -53,5 +64,3 @@ export function useEscapeKey(active: boolean, onEscape: () => void): void {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [active, onEscape]);
 }
-
-export { gsap };

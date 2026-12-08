@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { YoupiConfigPublic } from './portalConfig.js';
-import { decryptApiToken, encryptApiToken, sbFetch } from './supabase.js';
+import { decryptApiToken, encryptApiToken, invalidateConfigCache, loadConfigMap, sbFetch } from './supabase.js';
 
 export interface StoredYoupiConfig {
   enabled?: boolean;
@@ -21,7 +21,7 @@ function sanitizeGatewayUrl(raw: string): string {
   return clean;
 }
 
-export async function loadYoupiSettings(): Promise<{
+export async function loadYoupiSettings(bypassCache = false): Promise<{
   enabled: boolean;
   apiUrl: string;
   merchantId: string;
@@ -32,10 +32,8 @@ export async function loadYoupiSettings(): Promise<{
   stored: StoredYoupiConfig;
   publicConfig: YoupiConfigPublic;
 }> {
-  const rows = await sbFetch<{ key: string; value: StoredYoupiConfig }[]>(
-    '/rest/v1/montage_config?key=eq.youpi_settings&select=key,value&limit=1'
-  );
-  const stored = (Array.isArray(rows) && rows[0]?.value) || {};
+  const map = await loadConfigMap(bypassCache);
+  const stored = (map.youpi_settings as StoredYoupiConfig) || {};
 
   const apiUrl = (stored.apiUrl || process.env.YOUPI_API_URL || '').trim().replace(/\/+$/, '');
   const merchantId = (stored.merchantId || process.env.YOUPI_MERCHANT_ID || '').trim();
@@ -144,7 +142,8 @@ export async function saveYoupiSettings(params: {
     })
   });
 
-  const refreshed = await loadYoupiSettings();
+  invalidateConfigCache();
+  const refreshed = await loadYoupiSettings(true);
   return refreshed.publicConfig;
 }
 

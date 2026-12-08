@@ -12,14 +12,12 @@ import {
   getOriginFromRequest,
   isInDownline,
   jsonResponse,
-  loadProducts,
   loadShopBotForUser,
-  loadSystemConfig,
   resolveSessionAccount,
   sbFetch,
   type DbAccountRow
 } from '../../_lib/supabase.js';
-import { loadYoupiSettings } from '../../_lib/youpi.js';
+import { buildPublicPortalPayload } from './public.js';
 
 interface DbLicenseRow {
   id: string;
@@ -88,49 +86,19 @@ interface DbBuyerOrderRow {
 
 export async function GET(request: Request): Promise<Response> {
   try {
-    const [products, system, actor, ownerRows, youpiSettings] = await Promise.all([
-      loadProducts(),
-      loadSystemConfig(),
+    const reqUrl = new URL(request.url, 'https://localhost');
+    const fresh = reqUrl.searchParams.get('fresh') === '1';
+    const origin = getOriginFromRequest(request);
+
+    const [actor, pub] = await Promise.all([
       resolveSessionAccount(request),
-      sbFetch<{ id: string }[]>('/rest/v1/montage_accounts?role=eq.owner&select=id&limit=1'),
-      loadYoupiSettings()
+      buildPublicPortalPayload(origin, fresh)
     ]);
 
-    const origin = getOriginFromRequest(request);
-    const hydratedSystem = {
-      ...system,
-      apiBaseUrl: system.apiBaseUrl || (origin ? `${origin}/api/v1` : '')
-    };
-    const needsOwnerSetup = (!ownerRows || ownerRows.length === 0) && Boolean(process.env.MONTAGE_SETUP_KEY?.trim());
-    const safeYoupiPublic = {
-      enabled: youpiSettings.publicConfig.enabled,
-      apiUrl: '',
-      merchantId: '',
-      hasMerchantKey: youpiSettings.publicConfig.hasMerchantKey,
-      maskedMerchantKey: '',
-      hasWebhookSecret: youpiSettings.publicConfig.hasWebhookSecret,
-      maskedWebhookSecret: '',
-      paymentMethod: youpiSettings.publicConfig.paymentMethod,
-      autoFulfillOnObserved: false
-    };
+    const { products, hydratedSystem, youpiSettings, safeYoupiPublic, publicBody } = pub;
 
     if (!actor) {
-      const publicProducts = stripSupplierMarginsForPublic(products.filter((p) => p.status !== 'INACTIVE'));
-      return jsonResponse({
-        user: null,
-        roleView: 'buyer',
-        needsOwnerSetup,
-        products: publicProducts,
-        keys: [],
-        activities: [],
-        deposits: [],
-        accounts: [],
-        buyerOrders: [],
-        shopBot: { ...DEFAULT_SHOP_BOT },
-        system: hydratedSystem,
-        youpi: safeYoupiPublic,
-        depositTiers: DEPOSIT_TIERS
-      });
+      return jsonResponse(publicBody);
     }
 
     // Strict Buyer Portal payload — isolated from seller/admin finances and wholesale data
@@ -235,24 +203,49 @@ export async function GET(request: Request): Promise<Response> {
 
     const isPrivileged = actor.role === 'owner' || actor.role === 'admin';
     const isOwner = actor.role === 'owner';
+    const encActor = encodeURIComponent(actor.username);
 
     const [allAccounts, allLicenses, allActivities, allDeposits, allOrders, shopBot, ownKeyRow, supplierSettings] =
       await Promise.all([
-        sbFetch<DbAccountRow[]>(
-          '/rest/v1/montage_accounts?select=id,username,email,role,balance_usd,uplink,status,permissions,discount_percent,allowed_products,created_at&order=created_at.desc&limit=500'
-        ),
-        sbFetch<DbLicenseRow[]>(
-          '/rest/v1/montage_licenses?select=id,license_key,product_id,product_name,plan_duration,creator_username,devices_used,devices_max,device_hwid,status,expires_at,created_at,is_paused,supplier_duration_id,supplier_cost_usd,client_price_usd,profit_usd,upstream_ref&order=created_at.desc&limit=500'
-        ),
-        sbFetch<DbActivityRow[]>(
-          '/rest/v1/montage_activities?select=id,title,event_type,product_name,details,actor_username,status,created_at&order=created_at.desc&limit=200'
-        ),
-        sbFetch<DbDepositRow[]>(
-          '/rest/v1/montage_deposits?select=id,payment_id,username,pay_usd,credit_usd,payable_inr,method,utr,status,created_at&order=created_at.desc&limit=200'
-        ),
+        isPrivileged
+          ? sbFetch<DbAccountRow[]>(
+              '/rest/v1/montage_accounts?select=id,username,email,role,balance_usd,uplink,status,permissions,discount_percent,allowed_products,created_at&order=created_at.desc&limit=250'
+            )
+          : actor.permissions.subResellers
+            ? sbFetch<DbAccountRow[]>(
+                `/rest/v1/montage_accounts?uplink=ilike.${encActor}&select=id,username,email,role,balance_usd,uplink,status,permissions,discount_percent,allowed_products,created_at&order=created_at.desc&limit=100`
+              )
+            : Promise.resolve([]),
+        isPrivileged
+          ? sbFetch<DbLicenseRow[]>(
+              '/rest/v1/montage_licenses?select=id,license_key,product_id,product_name,plan_duration,creator_username,devices_used,devices_max,device_hwid,status,expires_at,created_at,is_paused,supplier_duration_id,supplier_cost_usd,client_price_usd,profit_usd,upstream_ref&order=created_at.desc&limit=250'
+            )
+          : actor.permissions.keyHistory
+            ? sbFetch<DbLicenseRow[]>(
+                `/rest/v1/montage_licenses?creator_username=ilike.${encActor}&select=id,license_key,product_id,product_name,plan_duration,creator_username,devices_used,devices_max,device_hwid,status,expires_at,created_at,is_paused&order=created_at.desc&limit=200`
+              )
+            : Promise.resolve([]),
+        isPrivileged
+          ? sbFetch<DbActivityRow[]>(
+              '/rest/v1/montage_activities?select=id,title,event_type,product_name,details,actor_username,status,created_at&order=created_at.desc&limit=120'
+            )
+          : actor.permissions.transactions
+            ? sbFetch<DbActivityRow[]>(
+                `/rest/v1/montage_activities?actor_username=ilike.${encActor}&select=id,title,event_type,product_name,details,actor_username,status,created_at&order=created_at.desc&limit=100`
+              )
+            : Promise.resolve([]),
+        isPrivileged
+          ? sbFetch<DbDepositRow[]>(
+              '/rest/v1/montage_deposits?select=id,payment_id,username,pay_usd,credit_usd,payable_inr,method,utr,status,created_at&order=created_at.desc&limit=120'
+            )
+          : actor.permissions.deposits || actor.permissions.addBalance
+            ? sbFetch<DbDepositRow[]>(
+                `/rest/v1/montage_deposits?username=ilike.${encActor}&select=id,payment_id,username,pay_usd,credit_usd,payable_inr,method,utr,status,created_at&order=created_at.desc&limit=100`
+              )
+            : Promise.resolve([]),
         isPrivileged
           ? sbFetch<DbBuyerOrderRow[]>(
-              '/rest/v1/montage_buyer_orders?select=id,buyer_username,buyer_email,product_name,plan_slot,duration_id,amount_usd,supplier_cost_usd,amount_inr,method,payment_ref,youpi_payment_id,youpi_status,settlement_state,status,license_key,created_at&order=created_at.desc&limit=200'
+              '/rest/v1/montage_buyer_orders?select=id,buyer_username,buyer_email,product_name,plan_slot,duration_id,amount_usd,supplier_cost_usd,amount_inr,method,payment_ref,youpi_payment_id,youpi_status,settlement_state,status,license_key,created_at&order=created_at.desc&limit=120'
             )
           : Promise.resolve([]),
         isPrivileged || actor.permissions.telegramBot
@@ -263,7 +256,7 @@ export async function GET(request: Request): Promise<Response> {
               `/rest/v1/montage_accounts?id=eq.${encodeURIComponent(actor.id)}&select=api_key_enc&limit=1`
             )
           : Promise.resolve([]),
-        isPrivileged ? loadSupplierSettings() : Promise.resolve(null)
+        isPrivileged ? loadSupplierSettings(fresh) : Promise.resolve(null)
       ]);
 
     const visibleAccounts =

@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { gsap, prefersReducedMotion, scrambleRevealKeys } from '../utils/motion.ts';
+import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { scrambleRevealKeys } from '../utils/motion.ts';
 import { computeDepositPayableInr } from '../data/constants.ts';
 import type {
   AccountPermissions,
@@ -16,7 +16,10 @@ import type {
   YoupiConfigPublic
 } from '../types/portal.ts';
 import { CreateAccountModal } from '../components/CreateAccountModal.tsx';
-import { UpiPaymentBox } from '../components/UpiPaymentBox.tsx';
+
+const UpiPaymentBox = lazy(() =>
+  import('../components/UpiPaymentBox.tsx').then((m) => ({ default: m.UpiPaymentBox }))
+);
 import {
   BoltIcon,
   BotIcon,
@@ -45,14 +48,6 @@ export const DashboardView: React.FC<{
   onNavigate: (page: NavPage) => void;
 }> = ({ user, keys, activities, subSellers, onNavigate }) => {
   const rootRef = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    if (!rootRef.current) return;
-    const ctx = gsap.context(() => {
-      gsap.fromTo('.dash-item', { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.25, stagger: 0.035, ease: 'power2.out' });
-    }, rootRef);
-    return () => ctx.revert();
-  }, []);
-
   const activeCount = keys.filter((k) => k.status === 'ACTIVE' || k.status === 'WAITING').length;
 
   return (
@@ -163,14 +158,6 @@ export const KeyGeneratorView: React.FC<{
       setSelectedVariantId(selectedProduct.variants[0]?.id ?? '');
     }
   }, [selectedProduct, selectedVariantId]);
-
-  useEffect(() => {
-    if (!panelRef.current || prefersReducedMotion()) return;
-    const ctx = gsap.context(() => {
-      gsap.fromTo(panelRef.current, { opacity: 0, y: 12 }, { opacity: 1, y: 0, duration: 0.25, ease: 'power2.out' });
-    }, panelRef);
-    return () => ctx.revert();
-  }, []);
 
   useEffect(() => {
     return scrambleRevealKeys(mintedRef.current, mintedKeys);
@@ -645,14 +632,16 @@ export const AddBalanceView: React.FC<{
               </div>
             </div>
             {paymentMethod === 'UPI' && (
-              <UpiPaymentBox
-                upiId={system.upiId}
-                payeeName={system.brandName || 'MONTAGE CORPORATION'}
-                amountInr={payableInr}
-                amountUsd={selectedTier.payUsd}
-                itemTitle={`Wallet Topup · Pay $${selectedTier.payUsd} -> +$${selectedTier.creditUsd}`}
-                onNotify={onNotify}
-              />
+              <Suspense fallback={<div className="upi-qr-shell" style={{ textAlign: 'center', fontSize: 12, color: 'var(--ink-muted)' }}>Preparing QR...</div>}>
+                <UpiPaymentBox
+                  upiId={system.upiId}
+                  payeeName={system.brandName || 'MONTAGE CORPORATION'}
+                  amountInr={payableInr}
+                  amountUsd={selectedTier.payUsd}
+                  itemTitle={`Wallet Topup · Pay $${selectedTier.payUsd} -> +$${selectedTier.creditUsd}`}
+                  onNotify={onNotify}
+                />
+              </Suspense>
             )}
             {paymentMethod !== 'YOUPI_UPI' ? (
               <div className="field-group">

@@ -1,5 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
-import gsap from 'gsap';
+import React, { useRef, useState } from 'react';
 import { BoltIcon, LockIcon } from '../components/Icons.tsx';
 
 interface LoginPageProps {
@@ -26,18 +25,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const cardRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!cardRef.current) return;
-    const ctx = gsap.context(() => {
-      gsap.fromTo(
-        cardRef.current,
-        { opacity: 0, y: 16 },
-        { opacity: 1, y: 0, duration: 0.28, ease: 'power3.out' }
-      );
-    }, cardRef);
-    return () => ctx.revert();
-  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

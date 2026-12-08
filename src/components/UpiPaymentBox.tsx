@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import QRCode from 'qrcode';
 import { buildAndroidUpiIntentUri, buildUpiPaymentUri, createOrderNoteTag, isValidUpiVpa } from '../utils/upi.ts';
 import { CopyIcon } from './Icons.tsx';
 
@@ -54,15 +53,18 @@ export const UpiPaymentBox: React.FC<UpiPaymentBoxProps> = ({
       setQrDataUrl('');
       return;
     }
-    QRCode.toDataURL(upiUri, {
-      errorCorrectionLevel: 'H',
-      margin: 2,
-      width: compact ? 200 : 232,
-      color: {
-        dark: '#080e17',
-        light: '#ffffff'
-      }
-    })
+    void import('qrcode')
+      .then((mod) =>
+        mod.default.toDataURL(upiUri, {
+          errorCorrectionLevel: 'H',
+          margin: 2,
+          width: compact ? 200 : 232,
+          color: {
+            dark: '#080e17',
+            light: '#ffffff'
+          }
+        })
+      )
       .then((url) => {
         if (active) setQrDataUrl(url);
       })

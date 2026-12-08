@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import gsap from 'gsap';
 import { THEME_PRESETS } from '../data/constants.ts';
 import type { NavPage, PortalRole, ThemeId } from '../types/portal.ts';
 import { BellIcon, MenuIcon, PaletteIcon, WalletIcon } from './Icons.tsx';
@@ -35,16 +34,27 @@ export const TopBar: React.FC<TopBarProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    const obj = balanceObjRef.current;
-    const ctx = gsap.context(() => {
-      gsap.to(obj, {
-        val: balanceUsd,
-        duration: 0.4,
-        ease: 'power2.out',
-        onUpdate: () => setDisplayBalance(obj.val)
-      });
-    });
-    return () => ctx.revert();
+    const startVal = balanceObjRef.current.val;
+    if (Math.abs(startVal - balanceUsd) < 0.005) {
+      balanceObjRef.current.val = balanceUsd;
+      setDisplayBalance(balanceUsd);
+      return;
+    }
+    let rafId = 0;
+    const t0 = performance.now();
+    const duration = 320;
+    const step = (now: number) => {
+      const p = Math.min(1, (now - t0) / duration);
+      const eased = 1 - Math.pow(1 - p, 2);
+      const cur = startVal + (balanceUsd - startVal) * eased;
+      balanceObjRef.current.val = cur;
+      setDisplayBalance(cur);
+      if (p < 1) {
+        rafId = window.requestAnimationFrame(step);
+      }
+    };
+    rafId = window.requestAnimationFrame(step);
+    return () => window.cancelAnimationFrame(rafId);
   }, [balanceUsd]);
 
   useEffect(() => {

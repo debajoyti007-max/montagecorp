@@ -10,6 +10,39 @@ import type {
 } from '../types/portal.ts';
 
 const TOKEN_STORAGE_KEY = 'montage_session_token_v2';
+const PUBLIC_CATALOG_CACHE_KEY = 'montage_public_catalog_v1';
+
+declare global {
+  interface Window {
+    __MONTAGE_PUBLIC_PREFETCH__?: Promise<PortalBootstrapPayload | null>;
+  }
+}
+
+export function readPublicBootstrapCache(): Partial<PortalBootstrapPayload> | null {
+  try {
+    const raw = window.localStorage.getItem(PUBLIC_CATALOG_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PortalBootstrapPayload>;
+    if (!parsed || !Array.isArray(parsed.products) || parsed.products.length === 0) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writePublicBootstrapCache(payload: PortalBootstrapPayload): void {
+  try {
+    const safeSubset = {
+      products: payload.products,
+      system: payload.system,
+      youpi: payload.youpi,
+      depositTiers: payload.depositTiers
+    };
+    window.localStorage.setItem(PUBLIC_CATALOG_CACHE_KEY, JSON.stringify(safeSubset));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 export function getSessionToken(): string {
   try {
@@ -63,8 +96,28 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const portalApi = {
-  fetchBootstrap(): Promise<PortalBootstrapPayload> {
-    return apiRequest<PortalBootstrapPayload>('/api/portal/state');
+  async fetchBootstrap(fresh = false): Promise<PortalBootstrapPayload> {
+    const token = getSessionToken();
+    if (!token && !fresh) {
+      const prefetched = window.__MONTAGE_PUBLIC_PREFETCH__;
+      if (prefetched) {
+        delete window.__MONTAGE_PUBLIC_PREFETCH__;
+        const early = await prefetched;
+        if (early && Array.isArray(early.products)) {
+          writePublicBootstrapCache(early);
+          return early;
+        }
+      }
+      const res = await apiRequest<PortalBootstrapPayload>('/api/portal/public');
+      writePublicBootstrapCache(res);
+      return res;
+    }
+
+    const res = await apiRequest<PortalBootstrapPayload>(fresh ? '/api/portal/state?fresh=1' : '/api/portal/state');
+    if (!token && res && Array.isArray(res.products)) {
+      writePublicBootstrapCache(res);
+    }
+    return res;
   },
 
   async login(username: string, password: string): Promise<{ sessionToken: string; role: PortalRole }> {

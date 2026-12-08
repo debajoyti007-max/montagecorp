@@ -7,7 +7,14 @@ import {
   type ProductVariant,
   type SupplierConfigPublic
 } from './portalConfig.js';
-import { decryptApiToken, encryptApiToken, sbFetch } from './supabase.js';
+import {
+  decryptApiToken,
+  encryptApiToken,
+  invalidateConfigCache,
+  invalidateProductsCache,
+  loadConfigMap,
+  sbFetch
+} from './supabase.js';
 
 export interface StoredSupplierConfig {
   apiUrl?: string;
@@ -59,16 +66,14 @@ function makeProductSlug(productId: number, name: string): string {
   return `sup-${productId}-${slug || 'item'}`;
 }
 
-export async function loadSupplierSettings(): Promise<{
+export async function loadSupplierSettings(bypassCache = false): Promise<{
   apiUrl: string;
   token: string;
   publicConfig: SupplierConfigPublic;
   stored: StoredSupplierConfig;
 }> {
-  const rows = await sbFetch<{ key: string; value: StoredSupplierConfig }[]>(
-    '/rest/v1/montage_config?key=eq.supplier_settings&select=key,value&limit=1'
-  );
-  const stored = (Array.isArray(rows) && rows[0]?.value) || {};
+  const map = await loadConfigMap(bypassCache);
+  const stored = (map.supplier_settings as StoredSupplierConfig) || {};
   const apiUrl = (stored.apiUrl || process.env.SUPPLIER_API_URL || DEFAULT_SUPPLIER_URL).trim().replace(/\/+$/, '');
   const decrypted = stored.tokenEnc ? decryptApiToken(stored.tokenEnc) : '';
   const token = (decrypted || process.env.SUPPLIER_API_TOKEN || '').trim();
@@ -132,7 +137,8 @@ export async function saveSupplierSettings(params: {
     })
   });
 
-  const refreshed = await loadSupplierSettings();
+  invalidateConfigCache();
+  const refreshed = await loadSupplierSettings(true);
   return refreshed.publicConfig;
 }
 
@@ -323,6 +329,9 @@ export async function syncSupplierCatalogToDb(options?: {
     ...(options?.markupPercent !== undefined ? { defaultMarkupPercent: markup } : {}),
     lastSyncedAt: nowIso
   });
+
+  invalidateProductsCache();
+  invalidateConfigCache();
 
   return {
     syncedCount: upsertPayloads.length,

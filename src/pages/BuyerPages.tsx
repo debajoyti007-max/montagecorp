@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { gsap, prefersReducedMotion, useEscapeKey } from '../utils/motion.ts';
+import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { useEscapeKey } from '../utils/motion.ts';
 import type {
   BuyerOrderRecord,
   PendingPurchaseIntent,
@@ -8,13 +8,17 @@ import type {
   YoupiConfigPublic
 } from '../types/portal.ts';
 import { BoltIcon, CloseIcon, CopyIcon, HistoryIcon, KeyIcon, LockIcon } from '../components/Icons.tsx';
-import { UpiPaymentBox } from '../components/UpiPaymentBox.tsx';
+
+const UpiPaymentBox = lazy(() =>
+  import('../components/UpiPaymentBox.tsx').then((m) => ({ default: m.UpiPaymentBox }))
+);
 
 export const BuyerStoreView: React.FC<{
   products: ProductItem[];
   system: SystemConfig;
   youpi?: YoupiConfigPublic;
   isAuthenticated: boolean;
+  loading?: boolean;
   userEmail?: string;
   initialSelection?: PendingPurchaseIntent | null;
   onConsumeInitialSelection?: () => void;
@@ -33,6 +37,7 @@ export const BuyerStoreView: React.FC<{
   system,
   youpi,
   isAuthenticated,
+  loading = false,
   userEmail = '',
   initialSelection,
   onConsumeInitialSelection,
@@ -81,18 +86,6 @@ export const BuyerStoreView: React.FC<{
     }
     onConsumeInitialSelection?.();
   }, [isAuthenticated, initialSelection, active, onConsumeInitialSelection]);
-
-  useEffect(() => {
-    if (!popupProduct || !popupRef.current || prefersReducedMotion()) return;
-    const ctx = gsap.context(() => {
-      gsap.fromTo(
-        popupRef.current,
-        { opacity: 0, y: 18, scale: 0.97 },
-        { opacity: 1, y: 0, scale: 1, duration: 0.22, ease: 'power3.out' }
-      );
-    }, popupRef);
-    return () => ctx.revert();
-  }, [popupProduct]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -240,7 +233,17 @@ export const BuyerStoreView: React.FC<{
         </div>
       </div>
 
-      {filtered.length === 0 ? (
+      {loading && filtered.length === 0 ? (
+        <div className="kpi-grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))' }}>
+          {[1, 2, 3, 4, 5, 6].map((idx) => (
+            <div key={idx} className="cyber-frame skeleton-card" style={{ minHeight: 136 }}>
+              <div className="skeleton-line w60" />
+              <div className="skeleton-line w40" />
+              <div className="skeleton-line w80" />
+            </div>
+          ))}
+        </div>
+      ) : filtered.length === 0 ? (
         <div className="cyber-frame" style={{ textAlign: 'center', padding: 28, color: 'var(--ink-muted)' }}>
           No matching products available right now.
         </div>
@@ -444,14 +447,16 @@ export const BuyerStoreView: React.FC<{
             </div>
 
             {method === 'UPI' && (
-              <UpiPaymentBox
-                upiId={system.upiId}
-                payeeName={system.brandName || 'MONTAGE CORPORATION'}
-                amountInr={Math.max(1, Math.round(selected.priceUsd * Math.max(1, system.usdtToInrRate)))}
-                amountUsd={selected.priceUsd}
-                itemTitle={`${selected.product.name} · ${selected.planSlot}`}
-                onNotify={onNotify}
-              />
+              <Suspense fallback={<div className="upi-qr-shell" style={{ textAlign: 'center', fontSize: 12, color: 'var(--ink-muted)' }}>Preparing QR...</div>}>
+                <UpiPaymentBox
+                  upiId={system.upiId}
+                  payeeName={system.brandName || 'MONTAGE CORPORATION'}
+                  amountInr={Math.max(1, Math.round(selected.priceUsd * Math.max(1, system.usdtToInrRate)))}
+                  amountUsd={selected.priceUsd}
+                  itemTitle={`${selected.product.name} · ${selected.planSlot}`}
+                  onNotify={onNotify}
+                />
+              </Suspense>
             )}
 
             <div className="field-group">

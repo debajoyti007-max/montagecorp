@@ -30,6 +30,7 @@ const ROUTE_MAP = new Map([
   ['/api/auth/logout', 'router.js'],
   ['/api/auth/register', 'router.js'],
   ['/api/auth/setup-owner', 'router.js'],
+  ['/api/portal/public', 'router.js'],
   ['/api/portal/state', 'router.js'],
   ['/api/portal/settings', 'router.js'],
   ['/api/keys/generate', 'router.js'],

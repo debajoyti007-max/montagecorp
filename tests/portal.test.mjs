@@ -299,7 +299,7 @@ test('YouPI-PG webhook verifies HMAC-SHA256 signature and only fulfills RECONCIL
     const method = (init?.method || 'GET').toUpperCase();
     const body = init?.body ? JSON.parse(String(init.body)) : null;
 
-    if (url.includes('/rest/v1/montage_config?key=eq.youpi_settings') || url.includes('/rest/v1/montage_config?key=eq.supplier_settings')) {
+    if (url.includes('/rest/v1/montage_config')) {
       return new Response(JSON.stringify([]), { status: 200 });
     }
     if (url.includes('/rest/v1/montage_idempotency?idem_key=eq.') && method === 'GET') {
@@ -542,7 +542,7 @@ test('Two-Phase Saga mintLicenseKeys succeeds via mocked upstream supplier and f
       );
     }
 
-    if (url.includes('/rest/v1/montage_config?key=eq.supplier_settings')) {
+    if (url.includes('/rest/v1/montage_config')) {
       return new Response(JSON.stringify([]), { status: 200 });
     }
 
@@ -662,7 +662,7 @@ test('Two-Phase Saga automatically refunds balance when upstream generate_key fa
       );
     }
 
-    if (url.includes('/rest/v1/montage_config?key=eq.supplier_settings')) {
+    if (url.includes('/rest/v1/montage_config')) {
       return new Response(JSON.stringify([]), { status: 200 });
     }
 
@@ -1031,6 +1031,67 @@ test('UPI VPA validation rejects malformed handles and buyer/deposit UTR check b
       })
     );
     assert.equal(replayRes.status, 409);
+  } finally {
+    globalThis.fetch = prevFetch;
+    restoreEnv('SUPABASE_URL', prevUrl);
+    restoreEnv('SUPABASE_SECRET_KEY', prevKey);
+  }
+});
+
+test('GET /api/portal/public returns edge-cacheable public showcase payload with zero private data', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevUrl = process.env.SUPABASE_URL;
+  const prevKey = process.env.SUPABASE_SECRET_KEY;
+
+  process.env.SUPABASE_URL = 'https://mock-sb.supabase.co';
+  process.env.SUPABASE_SECRET_KEY = 'mock-secret-key-value';
+
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/rest/v1/montage_products')) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 'prod-pub-1',
+            name: 'Alpha Regedit iOS',
+            platform: 'iOS',
+            version: '1.0',
+            download_url: '',
+            status: 'ACTIVE',
+            supplier_product_id: 101,
+            variants: [{ id: 'd-1', slot: '1 Day', days: 1, priceUsd: 0.3, supplierPriceUsd: 0.15, durationId: 5, stock: 10 }]
+          }
+        ]),
+        { status: 200 }
+      );
+    }
+    if (u.includes('/rest/v1/montage_config')) {
+      return new Response(
+        JSON.stringify([
+          { key: 'system_settings', value: { upiId: '8170859653-2@ybl', usdtToInrRate: 90 } }
+        ]),
+        { status: 200 }
+      );
+    }
+    return new Response(JSON.stringify([]), { status: 200 });
+  };
+
+  try {
+    const res = await routerGet(
+      new Request('https://montage.test/api/router?route=portal/public', {
+        headers: { Authorization: 'Bearer should-be-ignored-for-public-cache' }
+      })
+    );
+    assert.equal(res.status, 200);
+    const cacheHeader = res.headers.get('cache-control') || '';
+    assert.match(cacheHeader, /public/);
+    assert.match(cacheHeader, /s-maxage=45/);
+    const body = await res.json();
+    assert.equal(body.user, null);
+    assert.equal(body.products.length, 1);
+    assert.equal(body.products[0].supplierProductId, undefined);
+    assert.equal(body.products[0].variants[0].supplierPriceUsd, undefined);
+    assert.equal(body.system.upiId, '8170859653-2@ybl');
   } finally {
     globalThis.fetch = prevFetch;
     restoreEnv('SUPABASE_URL', prevUrl);

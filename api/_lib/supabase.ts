@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { cachedFetch, invalidateCacheKey } from './cache.js';
 import {
   DEFAULT_SHOP_BOT,
   DEFAULT_SYSTEM_CONFIG,
@@ -234,18 +235,25 @@ export async function resolveSessionAccount(request: Request): Promise<SessionAc
   const token = extractBearerToken(request);
   if (!token) return null;
 
-  const sessions = await sbFetch<{ account_id: string; expires_at: string }[]>(
-    `/rest/v1/montage_sessions?session_token=eq.${encodeURIComponent(token)}&select=account_id,expires_at&limit=1`
+  const sessions = await sbFetch<{
+    account_id: string;
+    expires_at: string;
+    account?: DbAccountRow | DbAccountRow[] | null;
+  }[]>(
+    `/rest/v1/montage_sessions?session_token=eq.${encodeURIComponent(token)}&select=account_id,expires_at,account:montage_accounts(id,username,email,role,balance_usd,uplink,status,permissions,discount_percent,allowed_products,created_at)&limit=1`
   );
   const session = Array.isArray(sessions) ? sessions[0] : null;
   if (!session || new Date(session.expires_at).getTime() <= Date.now()) {
     return null;
   }
 
-  const accounts = await sbFetch<DbAccountRow[]>(
-    `/rest/v1/montage_accounts?id=eq.${encodeURIComponent(session.account_id)}&select=id,username,email,role,balance_usd,uplink,status,permissions,discount_percent,allowed_products,created_at&limit=1`
-  );
-  const acc = Array.isArray(accounts) ? accounts[0] : null;
+  let acc = Array.isArray(session.account) ? session.account[0] ?? null : session.account ?? null;
+  if (!acc && session.account_id) {
+    const accounts = await sbFetch<DbAccountRow[]>(
+      `/rest/v1/montage_accounts?id=eq.${encodeURIComponent(session.account_id)}&select=id,username,email,role,balance_usd,uplink,status,permissions,discount_percent,allowed_products,created_at&limit=1`
+    );
+    acc = Array.isArray(accounts) ? accounts[0] ?? null : null;
+  }
   if (!acc || String(acc.status || '').toUpperCase() === 'BANNED') return null;
 
   return mapAccountToActor(acc, token);
@@ -282,33 +290,67 @@ export async function rotateApiKeyForUser(username: string): Promise<string> {
   return plain;
 }
 
-export async function loadProducts(): Promise<ProductItem[]> {
-  const rows = await sbFetch<DbProductRow[]>(
-    '/rest/v1/montage_products?select=id,name,platform,version,download_url,status,variants,sort_order,supplier_product_id,source&order=sort_order.asc,created_at.asc'
-  );
-  return (rows ?? []).map((r) => ({
-    id: r.id,
-    name: r.name,
-    platform: normalizePlatform(r.platform),
-    version: r.version || '1.0.0',
-    downloadUrl: r.download_url || '',
-    status: r.status === 'MAINTENANCE' || r.status === 'INACTIVE' ? r.status : 'ACTIVE',
-    supplierProductId: typeof r.supplier_product_id === 'number' ? r.supplier_product_id : null,
-    source: r.source === 'manual' ? 'manual' : 'supplier',
-    variants: normalizeProductVariants(r.variants)
-  }));
+export function invalidateProductsCache(): void {
+  invalidateCacheKey('products');
 }
 
-export async function loadSystemConfig(): Promise<SystemConfig> {
-  const rows = await sbFetch<{ key: string; value: Partial<SystemConfig> }[]>(
-    '/rest/v1/montage_config?key=eq.system_settings&select=key,value&limit=1'
+export function invalidateConfigCache(): void {
+  invalidateCacheKey('config_map');
+}
+
+export async function loadProducts(bypassCache = false): Promise<ProductItem[]> {
+  return cachedFetch(
+    'products',
+    45_000,
+    async () => {
+      const rows = await sbFetch<DbProductRow[]>(
+        '/rest/v1/montage_products?select=id,name,platform,version,download_url,status,variants,sort_order,supplier_product_id,source&order=sort_order.asc,created_at.asc'
+      );
+      return (rows ?? []).map((r) => ({
+        id: r.id,
+        name: r.name,
+        platform: normalizePlatform(r.platform),
+        version: r.version || '1.0.0',
+        downloadUrl: r.download_url || '',
+        status: r.status === 'MAINTENANCE' || r.status === 'INACTIVE' ? r.status : 'ACTIVE',
+        supplierProductId: typeof r.supplier_product_id === 'number' ? r.supplier_product_id : null,
+        source: r.source === 'manual' ? 'manual' : 'supplier',
+        variants: normalizeProductVariants(r.variants)
+      }));
+    },
+    bypassCache
   );
-  if (!Array.isArray(rows) || rows.length === 0 || !rows[0]?.value) {
+}
+
+export async function loadConfigMap(bypassCache = false): Promise<Record<string, Record<string, unknown>>> {
+  return cachedFetch(
+    'config_map',
+    45_000,
+    async () => {
+      const rows = await sbFetch<{ key: string; value: Record<string, unknown> }[]>(
+        '/rest/v1/montage_config?key=in.(system_settings,youpi_settings,supplier_settings)&select=key,value'
+      );
+      const out: Record<string, Record<string, unknown>> = {};
+      for (const row of rows ?? []) {
+        if (row?.key && row.value && typeof row.value === 'object') {
+          out[row.key] = row.value;
+        }
+      }
+      return out;
+    },
+    bypassCache
+  );
+}
+
+export async function loadSystemConfig(bypassCache = false): Promise<SystemConfig> {
+  const map = await loadConfigMap(bypassCache);
+  const stored = map.system_settings as Partial<SystemConfig> | undefined;
+  if (!stored) {
     return { ...DEFAULT_SYSTEM_CONFIG };
   }
   return {
     ...DEFAULT_SYSTEM_CONFIG,
-    ...rows[0].value
+    ...stored
   };
 }
 

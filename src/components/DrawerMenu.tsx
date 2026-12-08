@@ -1,5 +1,5 @@
-import React, { useEffect, useRef } from 'react';
-import { gsap, prefersReducedMotion, useEscapeKey } from '../utils/motion.ts';
+import React, { useRef } from 'react';
+import { useEscapeKey } from '../utils/motion.ts';
 import type { AccountPermissions, NavPage, PortalRole } from '../types/portal.ts';
 import {
   BoltIcon,
@@ -48,25 +48,6 @@ export const DrawerMenu: React.FC<DrawerMenuProps> = ({
   const panelRef = useRef<HTMLElement | null>(null);
   const backdropRef = useRef<HTMLDivElement | null>(null);
   useEscapeKey(open, onClose);
-
-  useEffect(() => {
-    if (!open || !panelRef.current || !backdropRef.current || prefersReducedMotion()) return;
-    const panel = panelRef.current;
-    const backdrop = backdropRef.current;
-    const items = panel.querySelectorAll('.drawer-item, .drawer-logout');
-
-    const ctx = gsap.context(() => {
-      gsap.fromTo(backdrop, { opacity: 0 }, { opacity: 1, duration: 0.2, ease: 'power2.out' });
-      gsap.fromTo(panel, { x: 320 }, { x: 0, duration: 0.24, ease: 'power3.out' });
-      gsap.fromTo(
-        items,
-        { opacity: 0, x: 10 },
-        { opacity: 1, x: 0, duration: 0.18, stagger: 0.02, delay: 0.04, ease: 'power2.out' }
-      );
-    }, panel);
-
-    return () => ctx.revert();
-  }, [open, roleView]);
 
   if (!open) return null;
 

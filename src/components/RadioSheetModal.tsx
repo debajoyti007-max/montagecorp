@@ -1,5 +1,5 @@
-import React, { useEffect, useRef } from 'react';
-import { gsap, prefersReducedMotion, useEscapeKey } from '../utils/motion.ts';
+import React, { useRef } from 'react';
+import { useEscapeKey } from '../utils/motion.ts';
 import { CloseIcon } from './Icons.tsx';
 
 export interface RadioSheetOption {
@@ -27,18 +27,6 @@ export const RadioSheetModal: React.FC<RadioSheetModalProps> = ({
 }) => {
   const cardRef = useRef<HTMLDivElement | null>(null);
   useEscapeKey(open, onClose);
-
-  useEffect(() => {
-    if (!open || !cardRef.current || prefersReducedMotion()) return;
-    const ctx = gsap.context(() => {
-      gsap.fromTo(
-        cardRef.current,
-        { opacity: 0, y: 20, scale: 0.98 },
-        { opacity: 1, y: 0, scale: 1, duration: 0.22, ease: 'power3.out' }
-      );
-    }, cardRef);
-    return () => ctx.revert();
-  }, [open]);
 
   if (!open) return null;
 

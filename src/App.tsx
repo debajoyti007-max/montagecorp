@@ -1,30 +1,30 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { getSessionToken, portalApi } from './api/client.ts';
+import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { getSessionToken, portalApi, readPublicBootstrapCache } from './api/client.ts';
 import { DrawerMenu } from './components/DrawerMenu.tsx';
 import { TopBar } from './components/TopBar.tsx';
 import { defaultPageForRole, DEPOSIT_TIERS, THEME_PRESETS } from './data/constants.ts';
-import {
-  AdminAccountsView,
-  AdminCatalogView,
-  AdminDepositsView,
-  AdminKeysView,
-  AdminOverviewView,
-  AdminSettingsView
-} from './pages/AdminPages.tsx';
 import { BuyerOrdersView, BuyerStoreView, BuyerVerifyView } from './pages/BuyerPages.tsx';
-import { LoginPage } from './pages/LoginPage.tsx';
-import { ProfilePage } from './pages/ProfilePage.tsx';
-import {
-  AddBalanceView,
-  ApiAccessView,
-  DashboardView,
-  KeyGeneratorView,
-  KeyHistoryView,
-  ShopBotView,
-  SubSellersView,
-  TransactionsView
-} from './pages/SellerPages.tsx';
 import type { NavPage, PendingPurchaseIntent, PortalBootstrapPayload, PortalRole, ThemeId } from './types/portal.ts';
+
+const loadAdmin = () => import('./pages/AdminPages.tsx');
+const loadSeller = () => import('./pages/SellerPages.tsx');
+
+const LoginPage = lazy(() => import('./pages/LoginPage.tsx').then((m) => ({ default: m.LoginPage })));
+const ProfilePage = lazy(() => import('./pages/ProfilePage.tsx').then((m) => ({ default: m.ProfilePage })));
+const AdminOverviewView = lazy(() => loadAdmin().then((m) => ({ default: m.AdminOverviewView })));
+const AdminAccountsView = lazy(() => loadAdmin().then((m) => ({ default: m.AdminAccountsView })));
+const AdminCatalogView = lazy(() => loadAdmin().then((m) => ({ default: m.AdminCatalogView })));
+const AdminDepositsView = lazy(() => loadAdmin().then((m) => ({ default: m.AdminDepositsView })));
+const AdminKeysView = lazy(() => loadAdmin().then((m) => ({ default: m.AdminKeysView })));
+const AdminSettingsView = lazy(() => loadAdmin().then((m) => ({ default: m.AdminSettingsView })));
+const AddBalanceView = lazy(() => loadSeller().then((m) => ({ default: m.AddBalanceView })));
+const ApiAccessView = lazy(() => loadSeller().then((m) => ({ default: m.ApiAccessView })));
+const DashboardView = lazy(() => loadSeller().then((m) => ({ default: m.DashboardView })));
+const KeyGeneratorView = lazy(() => loadSeller().then((m) => ({ default: m.KeyGeneratorView })));
+const KeyHistoryView = lazy(() => loadSeller().then((m) => ({ default: m.KeyHistoryView })));
+const ShopBotView = lazy(() => loadSeller().then((m) => ({ default: m.ShopBotView })));
+const SubSellersView = lazy(() => loadSeller().then((m) => ({ default: m.SubSellersView })));
+const TransactionsView = lazy(() => loadSeller().then((m) => ({ default: m.TransactionsView })));
 
 interface ToastState {
   kind: 'success' | 'error' | 'info';
@@ -62,8 +62,20 @@ const EMPTY_BOOTSTRAP: PortalBootstrapPayload = {
   depositTiers: DEPOSIT_TIERS
 };
 
+function buildInitialBootstrap(): PortalBootstrapPayload {
+  const cached = typeof window !== 'undefined' ? readPublicBootstrapCache() : null;
+  if (!cached) return EMPTY_BOOTSTRAP;
+  return {
+    ...EMPTY_BOOTSTRAP,
+    products: Array.isArray(cached.products) ? cached.products : [],
+    system: cached.system ? { ...EMPTY_BOOTSTRAP.system, ...cached.system } : EMPTY_BOOTSTRAP.system,
+    youpi: cached.youpi ?? EMPTY_BOOTSTRAP.youpi,
+    depositTiers: Array.isArray(cached.depositTiers) && cached.depositTiers.length > 0 ? cached.depositTiers : DEPOSIT_TIERS
+  };
+}
+
 export const App: React.FC = () => {
-  const [data, setData] = useState<PortalBootstrapPayload>(EMPTY_BOOTSTRAP);
+  const [data, setData] = useState<PortalBootstrapPayload>(() => buildInitialBootstrap());
   const [theme, setTheme] = useState<ThemeId>(() => {
     try {
       return (window.localStorage.getItem('montage_theme') as ThemeId) || 'steel-cyan';
@@ -76,7 +88,11 @@ export const App: React.FC = () => {
   const [authScreen, setAuthScreen] = useState(false);
   const [pendingPurchase, setPendingPurchase] = useState<PendingPurchaseIntent | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    const cached = readPublicBootstrapCache();
+    return !(cached && Array.isArray(cached.products) && cached.products.length > 0 && !getSessionToken());
+  });
   const [toast, setToast] = useState<ToastState | null>(null);
 
   const notify = useCallback((kind: ToastState['kind'], message: string) => {
@@ -103,9 +119,9 @@ export const App: React.FC = () => {
   }, [theme]);
 
   const refreshPortal = useCallback(
-    async (keepView = true) => {
+    async (keepView = true, fresh = false) => {
       try {
-        const payload = await portalApi.fetchBootstrap();
+        const payload = await portalApi.fetchBootstrap(fresh);
         setData(payload);
         if (!keepView) {
           if (payload.user) {
@@ -205,35 +221,30 @@ export const App: React.FC = () => {
   };
 
   const hasSession = Boolean(data.user && getSessionToken());
-
-  if (loading) {
-    return (
-      <div className="mc-shell login-wrap">
-        <div className="mono-code" style={{ color: 'var(--ink-muted)' }}>LOADING MONTAGE CORPORATION...</div>
-      </div>
-    );
-  }
+  const waitingForSession = loading && Boolean(getSessionToken()) && !data.user;
 
   if (authScreen && !hasSession) {
     return (
       <div className="mc-shell">
-        <LoginPage
-          needsOwnerSetup={Boolean(data.needsOwnerSetup)}
-          pendingSummary={pendingPurchase?.summary}
-          onLogin={handleLogin}
-          onRegisterBuyer={handleRegisterBuyer}
-          onSetupOwner={async (payload) => {
-            try {
-              await portalApi.setupOwner(payload);
-              notify('success', 'Root Owner initialized');
-              return true;
-            } catch (err) {
-              notify('error', err instanceof Error ? err.message : 'Setup failed');
-              return false;
-            }
-          }}
-          onBackToShowcase={() => setAuthScreen(false)}
-        />
+        <Suspense fallback={<div className="workspace"><div className="cyber-frame skeleton-card" style={{ maxWidth: 420, margin: '48px auto', minHeight: 220 }}><div className="skeleton-line w60" /><div className="skeleton-line w80" /></div></div>}>
+          <LoginPage
+            needsOwnerSetup={Boolean(data.needsOwnerSetup)}
+            pendingSummary={pendingPurchase?.summary}
+            onLogin={handleLogin}
+            onRegisterBuyer={handleRegisterBuyer}
+            onSetupOwner={async (payload) => {
+              try {
+                await portalApi.setupOwner(payload);
+                notify('success', 'Root Owner initialized');
+                return true;
+              } catch (err) {
+                notify('error', err instanceof Error ? err.message : 'Setup failed');
+                return false;
+              }
+            }}
+            onBackToShowcase={() => setAuthScreen(false)}
+          />
+        </Suspense>
         {toast && <div className={`toast-banner ${toast.kind}`}>{toast.message}</div>}
       </div>
     );
@@ -284,6 +295,26 @@ export const App: React.FC = () => {
       />
 
       <main className="workspace">
+        <Suspense
+          fallback={
+            <div className="cyber-frame skeleton-card" style={{ minHeight: 160 }}>
+              <div className="skeleton-line w40" />
+              <div className="skeleton-line w80" />
+              <div className="skeleton-line w60" />
+            </div>
+          }
+        >
+        {waitingForSession ? (
+          <div className="kpi-grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))' }}>
+            {[1, 2, 3, 4].map((idx) => (
+              <div key={idx} className="cyber-frame skeleton-card" style={{ minHeight: 112 }}>
+                <div className="skeleton-line w60" />
+                <div className="skeleton-line w80" />
+              </div>
+            ))}
+          </div>
+        ) : (
+        <>
         {/* Public Showcase / Authenticated Buyer Checkout Views */}
         {activePage === 'buyer-store' && (
           <BuyerStoreView
@@ -291,6 +322,7 @@ export const App: React.FC = () => {
             system={data.system}
             youpi={data.youpi}
             isAuthenticated={hasSession}
+            loading={loading}
             userEmail={currentUser?.email}
             initialSelection={hasSession ? pendingPurchase : null}
             onConsumeInitialSelection={() => setPendingPurchase(null)}
@@ -298,7 +330,11 @@ export const App: React.FC = () => {
             onPlaceOrder={async (payload) => {
               try {
                 const res = await portalApi.placeBuyerOrder(payload);
-                await refreshPortal();
+                setData((prev) => ({
+                  ...prev,
+                  buyerOrders: [res.order, ...prev.buyerOrders]
+                }));
+                void refreshPortal(true, true);
                 notify('success', res.checkoutUrl ? 'Redirecting to YouPI Payment...' : 'Order submitted');
                 return res;
               } catch (err) {
@@ -376,7 +412,10 @@ export const App: React.FC = () => {
             onGenerate={async (payload) => {
               try {
                 const res = await portalApi.generateKeys(payload);
-                await refreshPortal();
+                setData((prev) =>
+                  prev.user ? { ...prev, user: { ...prev.user, balanceUsd: res.remainingBalanceUsd } } : prev
+                );
+                void refreshPortal(true, true);
                 notify('success', `Generated ${res.keys.length} key(s)`);
                 return res.keys;
               } catch (err) {
@@ -600,7 +639,7 @@ export const App: React.FC = () => {
                 onSyncSupplier={async () => {
                   try {
                     const res = await portalApi.syncSupplierCatalog();
-                    await refreshPortal();
+                    await refreshPortal(true, true);
                     notify('success', `Synced ${res.syncedCount} products (${res.variantCount} durations)`);
                   } catch (err) {
                     notify('error', err instanceof Error ? err.message : 'Supplier sync failed');
@@ -609,7 +648,7 @@ export const App: React.FC = () => {
                 onApplyMarkup={async (markupPercent) => {
                   try {
                     const res = await portalApi.applyCatalogMarkup(markupPercent);
-                    await refreshPortal();
+                    await refreshPortal(true, true);
                     notify('success', `Applied +${markupPercent}% across ${res.variantCount} durations`);
                   } catch (err) {
                     notify('error', err instanceof Error ? err.message : 'Markup update failed');
@@ -618,7 +657,7 @@ export const App: React.FC = () => {
                 onSaveProduct={async (product) => {
                   try {
                     await portalApi.saveCatalogProduct(product);
-                    await refreshPortal();
+                    await refreshPortal(true, true);
                     notify('success', 'Product saved');
                   } catch (err) {
                     notify('error', err instanceof Error ? err.message : 'Failed');
@@ -676,7 +715,7 @@ export const App: React.FC = () => {
                 onSaveSystem={async (next) => {
                   try {
                     await portalApi.saveSystemConfig(next);
-                    await refreshPortal();
+                    await refreshPortal(true, true);
                     notify('success', 'Gateway settings saved');
                   } catch (err) {
                     notify('error', err instanceof Error ? err.message : 'Failed');
@@ -685,7 +724,7 @@ export const App: React.FC = () => {
                 onSaveSupplier={async (next) => {
                   try {
                     await portalApi.saveSupplierConfig(next);
-                    await refreshPortal();
+                    await refreshPortal(true, true);
                     notify('success', 'Supplier configuration updated');
                   } catch (err) {
                     notify('error', err instanceof Error ? err.message : 'Failed');
@@ -694,7 +733,7 @@ export const App: React.FC = () => {
                 onSaveYoupi={async (next) => {
                   try {
                     await portalApi.saveYoupiConfig(next);
-                    await refreshPortal();
+                    await refreshPortal(true, true);
                     notify('success', 'YouPI-PG gateway settings saved');
                   } catch (err) {
                     notify('error', err instanceof Error ? err.message : 'Failed');
@@ -705,6 +744,9 @@ export const App: React.FC = () => {
             )}
           </>
         )}
+        </>
+        )}
+        </Suspense>
       </main>
 
       {toast && <div className={`toast-banner ${toast.kind}`}>{toast.message}</div>}

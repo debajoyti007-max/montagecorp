@@ -4,6 +4,17 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Montage Corporation</title>
+    <script>
+      try {
+        if (!localStorage.getItem('montage_session_token_v2')) {
+          window.__MONTAGE_PUBLIC_PREFETCH__ = fetch('/api/portal/public').then(function (r) {
+            return r.ok ? r.json() : null;
+          }).catch(function () {
+            return null;
+          });
+        }
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

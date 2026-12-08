@@ -13,6 +13,8 @@ import {
 } from '../../_lib/supplier.js';
 import {
   errorResponse,
+  invalidateConfigCache,
+  invalidateProductsCache,
   jsonResponse,
   loadProducts,
   loadSystemConfig,
@@ -265,6 +267,7 @@ export async function POST(request: Request): Promise<Response> {
         })
       });
 
+      invalidateProductsCache();
       return jsonResponse({ success: true, product: sanitized });
     }
 
@@ -305,6 +308,7 @@ export async function POST(request: Request): Promise<Response> {
         })
       });
 
+      invalidateConfigCache();
       return jsonResponse({ success: true, system: next });
     }
 

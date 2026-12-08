@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { gsap, prefersReducedMotion, useEscapeKey } from '../utils/motion.ts';
+import { useEscapeKey } from '../utils/motion.ts';
 import { DEFAULT_SELLER_PERMISSIONS } from '../data/constants.ts';
 import type { AccountPermissions, ProductItem } from '../types/portal.ts';
 import { CloseIcon } from './Icons.tsx';
@@ -80,18 +80,6 @@ export const CreateAccountModal: React.FC<CreateAccountModalProps> = ({
       setPermissions(initialPermsForActor(actorPermissions));
     }
   }, [open, actorPermissions]);
-
-  useEffect(() => {
-    if (!open || !cardRef.current || prefersReducedMotion()) return;
-    const ctx = gsap.context(() => {
-      gsap.fromTo(
-        cardRef.current,
-        { opacity: 0, y: 16, scale: 0.98 },
-        { opacity: 1, y: 0, scale: 1, duration: 0.22, ease: 'power3.out' }
-      );
-    }, cardRef);
-    return () => ctx.revert();
-  }, [open]);
 
   if (!open) return null;
 
