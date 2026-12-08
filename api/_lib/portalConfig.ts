@@ -118,10 +118,15 @@ export const DEPOSIT_TIERS: DepositTier[] = [
   { id: 'tier-25', payUsd: 25, creditUsd: 77, bonusBadge: '+200%' }
 ];
 
+export function isValidUpiVpa(vpa: string): boolean {
+  if (!vpa || typeof vpa !== 'string') return false;
+  return /^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z0-9.\-_]{2,64}$/.test(vpa.trim());
+}
+
 export const DEFAULT_SYSTEM_CONFIG: SystemConfig = {
   brandName: 'MONTAGE CORPORATION',
   apiBaseUrl: '',
-  upiId: 'montagecorp@ybl',
+  upiId: '8170859653-2@ybl',
   trc20Address: '',
   usdtToInrRate: 90,
   allowBuyerSelfHwidReset: true,

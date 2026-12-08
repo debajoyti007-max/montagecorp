@@ -406,6 +406,7 @@ export const App: React.FC = () => {
                 return false;
               }
             }}
+            onNotify={notify}
           />
         )}
 
@@ -699,6 +700,7 @@ export const App: React.FC = () => {
                     notify('error', err instanceof Error ? err.message : 'Failed');
                   }
                 }}
+                onNotify={notify}
               />
             )}
           </>

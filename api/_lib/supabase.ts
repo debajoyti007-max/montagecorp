@@ -606,3 +606,18 @@ export async function mintLicenseKeys(params: {
     idempotent: false
   };
 }
+
+export async function isPaymentRefAlreadyUsed(rawRef: string): Promise<boolean> {
+  const clean = rawRef.trim();
+  if (!clean) return false;
+  const variants = Array.from(new Set([clean, clean.toUpperCase(), clean.toLowerCase()]));
+  const inClause = `in.(${variants.map((v) => encodeURIComponent(v)).join(',')})`;
+  const [orderRows, depositRows] = await Promise.all([
+    sbFetch<{ id: string }[]>(`/rest/v1/montage_buyer_orders?payment_ref=${inClause}&select=id&limit=1`),
+    sbFetch<{ id: string }[]>(`/rest/v1/montage_deposits?utr=${inClause}&select=id&limit=1`)
+  ]);
+  return (
+    (Array.isArray(orderRows) && orderRows.length > 0) ||
+    (Array.isArray(depositRows) && depositRows.length > 0)
+  );
+}

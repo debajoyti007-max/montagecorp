@@ -1,5 +1,6 @@
 import { fulfillBuyerOrderOnce } from '../../_lib/buyerFulfill.js';
 import {
+  isValidUpiVpa,
   normalizePlatform,
   normalizeProductVariants,
   roundMoney,
@@ -273,10 +274,14 @@ export async function POST(request: Request): Promise<Response> {
       }
       const patch = body.system ?? {};
       const existing = await loadSystemConfig();
+      const candidateUpi = typeof patch.upiId === 'string' ? patch.upiId.trim() : existing.upiId;
+      if (candidateUpi && !isValidUpiVpa(candidateUpi)) {
+        return errorResponse('Invalid UPI VPA format (expected handle@bank).', 400);
+      }
       const next: SystemConfig = {
         brandName: typeof patch.brandName === 'string' && patch.brandName.trim() ? patch.brandName.trim() : existing.brandName,
         apiBaseUrl: typeof patch.apiBaseUrl === 'string' ? patch.apiBaseUrl.trim() : existing.apiBaseUrl,
-        upiId: typeof patch.upiId === 'string' ? patch.upiId.trim() : existing.upiId,
+        upiId: candidateUpi,
         trc20Address: typeof patch.trc20Address === 'string' ? patch.trc20Address.trim() : existing.trc20Address,
         usdtToInrRate:
           typeof patch.usdtToInrRate === 'number' && Number.isFinite(patch.usdtToInrRate) && patch.usdtToInrRate > 0

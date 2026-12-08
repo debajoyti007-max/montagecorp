@@ -7,6 +7,7 @@ import {
   computeDepositAmounts,
   DEFAULT_SELLER_PERMISSIONS,
   DEPOSIT_TIERS,
+  isValidUpiVpa,
   mapPermissionsFromDb,
   normalizeProductVariants,
   resolveTierForDeposit,
@@ -900,6 +901,8 @@ test('GET /api/portal/state exposes synced supplier catalog publicly without who
     }
   }
   assert.deepEqual(body.buyerOrders, []);
+  assert.ok(isValidUpiVpa(body.system.upiId));
+  assert.equal(body.system.upiId, '8170859653-2@ybl');
   const serialized = JSON.stringify(body);
   assert.equal(serialized.includes('sb_secret_'), false);
   assert.equal(serialized.includes('VSD_'), false);
@@ -939,4 +942,98 @@ test('public anon key cannot invoke rpc_montage_create_account or read montage_a
   });
   const accBody = await accRes.json();
   assert.ok(accRes.status >= 400 || (Array.isArray(accBody) && accBody.length === 0));
+});
+
+test('UPI VPA validation rejects malformed handles and buyer/deposit UTR check blocks cross-table replay', async () => {
+  assert.equal(isValidUpiVpa('8170859653-2@ybl'), true);
+  assert.equal(isValidUpiVpa('not-a-upi'), false);
+  assert.equal(isValidUpiVpa('a@b'), false);
+
+  const prevFetch = globalThis.fetch;
+  const prevUrl = process.env.SUPABASE_URL;
+  const prevKey = process.env.SUPABASE_SECRET_KEY;
+
+  process.env.SUPABASE_URL = 'https://mock-sb.supabase.co';
+  process.env.SUPABASE_SECRET_KEY = 'mock-secret-key-value';
+
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/rest/v1/montage_sessions')) {
+      return new Response(
+        JSON.stringify([{ account_id: 'buyer-1', expires_at: new Date(Date.now() + 3600000).toISOString() }]),
+        { status: 200 }
+      );
+    }
+    if (u.includes('/rest/v1/montage_accounts')) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 'buyer-1',
+            username: 'buyer_one',
+            email: 'buyer@example.com',
+            role: 'buyer',
+            balance_usd: 0,
+            uplink: 'system',
+            permissions: {},
+            status: 'ACTIVE'
+          }
+        ]),
+        { status: 200 }
+      );
+    }
+    if (u.includes('montage_products')) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 'prod-1',
+            name: 'Alpha Regedit iOS',
+            platform: 'iOS',
+            version: '1.0',
+            download_url: '',
+            status: 'ACTIVE',
+            variants: [{ id: 'd-1', slot: '1 Day', days: 1, priceUsd: 0.3, supplierPriceUsd: 0.15, durationId: 5, stock: 10 }]
+          }
+        ]),
+        { status: 200 }
+      );
+    }
+    if (u.includes('montage_config')) {
+      return new Response(
+        JSON.stringify([
+          { key: 'system_settings', value: { upiId: '8170859653-2@ybl', usdtToInrRate: 90 } }
+        ]),
+        { status: 200 }
+      );
+    }
+    if (u.includes('montage_buyer_orders')) {
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+    if (u.includes('montage_deposits')) {
+      // Already claimed as a reseller deposit UTR -> buyer replay must fail 409!
+      return new Response(JSON.stringify([{ id: 'dep-existing-1' }]), { status: 200 });
+    }
+    return new Response(JSON.stringify([]), { status: 200 });
+  };
+
+  try {
+    const replayRes = await routerPost(
+      new Request('https://montage.test/api/router?route=buyer/public', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer buyer-session-token' },
+        body: JSON.stringify({
+          action: 'order',
+          productId: 'prod-1',
+          planSlot: '1 Day',
+          buyerEmail: 'buyer@example.com',
+          method: 'UPI',
+          paymentRef: '432910492817'
+        })
+      })
+    );
+    assert.equal(replayRes.status, 409);
+  } finally {
+    globalThis.fetch = prevFetch;
+    restoreEnv('SUPABASE_URL', prevUrl);
+    restoreEnv('SUPABASE_SECRET_KEY', prevKey);
+  }
 });

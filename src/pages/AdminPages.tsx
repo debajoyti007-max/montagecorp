@@ -15,6 +15,7 @@ import type {
 } from '../types/portal.ts';
 import { CreateAccountModal } from '../components/CreateAccountModal.tsx';
 import { CloseIcon, CodeIcon, GridIcon, HistoryIcon, KeyIcon, PlusIcon, UsersIcon } from '../components/Icons.tsx';
+import { UpiPaymentBox } from '../components/UpiPaymentBox.tsx';
 
 export const AdminOverviewView: React.FC<{
   accounts: AccountRecord[];
@@ -860,7 +861,8 @@ export const AdminSettingsView: React.FC<{
     paymentMethod?: 'UPI' | 'MANUAL_UPI';
     autoFulfillOnObserved?: boolean;
   }) => Promise<void>;
-}> = ({ system, supplier, youpi, isRootOwner, onSaveSystem, onSaveSupplier, onSaveYoupi }) => {
+  onNotify?: (kind: 'success' | 'error' | 'info', msg: string) => void;
+}> = ({ system, supplier, youpi, isRootOwner, onSaveSystem, onSaveSupplier, onSaveYoupi, onNotify }) => {
   const [form, setForm] = useState(system);
   const [supUrl, setSupUrl] = useState(supplier?.apiUrl || 'https://sellerdashboard.store/api/v1');
   const [supToken, setSupToken] = useState('');
@@ -964,6 +966,14 @@ export const AdminSettingsView: React.FC<{
             onChange={(e) => setForm((p) => ({ ...p, upiId: e.target.value }))}
           />
         </div>
+        <UpiPaymentBox
+          compact
+          upiId={form.upiId}
+          payeeName={form.brandName || 'MONTAGE CORPORATION'}
+          amountInr={null}
+          itemTitle="Active UPI Stand Preview (Dynamic per Item at Checkout)"
+          onNotify={onNotify}
+        />
         <div className="field-group">
           <label className="field-label">USDT TRC20 ADDRESS</label>
           <input
@@ -1052,6 +1062,9 @@ export const AdminSettingsView: React.FC<{
                 <span className="label">Montage Webhook URL</span>
                 <span className="val mono-code" style={{ fontSize: 11 }}>{webhookEndpoint}</span>
               </div>
+            </div>
+            <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginBottom: 12 }}>
+              Built-in per-item UPI QR (`{form.upiId || 'UPI'}`) is active automatically. Enable YouPI-PG below only when pointing to a reachable HTTPS YouPI Payment API URL.
             </div>
             <div className="field-group">
               <label className="field-label">YOUPI-PG PAYMENT API URL</label>

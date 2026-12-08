@@ -8,6 +8,7 @@ import type {
   YoupiConfigPublic
 } from '../types/portal.ts';
 import { BoltIcon, CloseIcon, CopyIcon, HistoryIcon, KeyIcon, LockIcon } from '../components/Icons.tsx';
+import { UpiPaymentBox } from '../components/UpiPaymentBox.tsx';
 
 export const BuyerStoreView: React.FC<{
   products: ProductItem[];
@@ -361,7 +362,7 @@ export const BuyerStoreView: React.FC<{
                 }}
               >
                 <LockIcon size={13} />
-                <span>Select any plan below — sign in or create a buyer account to purchase.</span>
+                <span>Select any plan below — sign in or create a buyer account to generate its custom UPI QR &amp; checkout.</span>
               </div>
             )}
 
@@ -432,15 +433,26 @@ export const BuyerStoreView: React.FC<{
                   ${selected.priceUsd.toFixed(2)} USDT · ₹{(selected.priceUsd * system.usdtToInrRate).toFixed(0)}
                 </span>
               </div>
-              {method !== 'YOUPI_UPI' && (
+              {method === 'USDT (TRC20)' && (
                 <div className="summary-row">
                   <span className="label">Pay To:</span>
                   <span className="val mono-code" style={{ fontSize: 12 }}>
-                    {method === 'UPI' ? system.upiId || 'Not Configured' : system.trc20Address || 'Not Configured'}
+                    {system.trc20Address || 'Not Configured'}
                   </span>
                 </div>
               )}
             </div>
+
+            {method === 'UPI' && (
+              <UpiPaymentBox
+                upiId={system.upiId}
+                payeeName={system.brandName || 'MONTAGE CORPORATION'}
+                amountInr={Math.max(1, Math.round(selected.priceUsd * Math.max(1, system.usdtToInrRate)))}
+                amountUsd={selected.priceUsd}
+                itemTitle={`${selected.product.name} · ${selected.planSlot}`}
+                onNotify={onNotify}
+              />
+            )}
 
             <div className="field-group">
               <label className="field-label">DELIVERY EMAIL</label>
@@ -455,16 +467,19 @@ export const BuyerStoreView: React.FC<{
                 onChange={(e) => setMethod(e.target.value as 'YOUPI_UPI' | 'UPI' | 'USDT (TRC20)')}
               >
                 {youpi?.enabled && <option value="YOUPI_UPI">YouPI Automated UPI QR (Instant Gateway)</option>}
-                <option value="UPI">UPI (Manual UTR Verification)</option>
+                <option value="UPI">PhonePe / UPI Dynamic QR (Custom per Item)</option>
                 <option value="USDT (TRC20)">USDT (TRC20)</option>
               </select>
             </div>
 
             {method !== 'YOUPI_UPI' ? (
               <div className="field-group">
-                <label className="field-label">PAYMENT REFERENCE / UTR</label>
+                <label className="field-label">
+                  {method === 'UPI' ? '12-DIGIT UTR / UPI TRANSACTION REFERENCE' : 'TX HASH'}
+                </label>
                 <input
                   className="text-input mono-code"
+                  placeholder={method === 'UPI' ? 'Paste UTR from PhonePe / GPay / Paytm' : 'Enter TRC20 transaction hash'}
                   value={refId}
                   onChange={(e) => setRefId(e.target.value)}
                   required

@@ -16,6 +16,7 @@ import type {
   YoupiConfigPublic
 } from '../types/portal.ts';
 import { CreateAccountModal } from '../components/CreateAccountModal.tsx';
+import { UpiPaymentBox } from '../components/UpiPaymentBox.tsx';
 import {
   BoltIcon,
   BotIcon,
@@ -403,7 +404,8 @@ export const AddBalanceView: React.FC<{
   youpi?: YoupiConfigPublic;
   deposits: DepositRecord[];
   onSubmitDeposit: (payload: { tier: DepositTier; method: string; utr?: string }) => Promise<{ checkoutUrl?: string } | boolean>;
-}> = ({ tiers, system, youpi, deposits, onSubmitDeposit }) => {
+  onNotify?: (kind: 'success' | 'error' | 'info', msg: string) => void;
+}> = ({ tiers, system, youpi, deposits, onSubmitDeposit, onNotify }) => {
   const [selectedTierId, setSelectedTierId] = useState(tiers[0]?.id ?? 'tier-1');
   const [paymentMethod, setPaymentMethod] = useState<'YOUPI_UPI' | 'UPI' | 'USDT (TRC20)'>(
     youpi?.enabled ? 'YOUPI_UPI' : 'UPI'
@@ -627,10 +629,10 @@ export const AddBalanceView: React.FC<{
               </button>
             </div>
             <div className="summary-box">
-              {paymentMethod !== 'YOUPI_UPI' && (
+              {paymentMethod === 'USDT (TRC20)' && (
                 <div className="summary-row">
-                  <span className="label">{paymentMethod === 'UPI' ? 'UPI ID:' : 'TRC20 Address:'}</span>
-                  <span className="val mono-code" style={{ fontSize: 12 }}>{paymentMethod === 'UPI' ? system.upiId : system.trc20Address}</span>
+                  <span className="label">TRC20 Address:</span>
+                  <span className="val mono-code" style={{ fontSize: 12 }}>{system.trc20Address || 'Not Configured'}</span>
                 </div>
               )}
               <div className="summary-row">
@@ -642,10 +644,28 @@ export const AddBalanceView: React.FC<{
                 <span className="val cyan tabular">+${selectedTier.creditUsd.toFixed(2)}</span>
               </div>
             </div>
+            {paymentMethod === 'UPI' && (
+              <UpiPaymentBox
+                upiId={system.upiId}
+                payeeName={system.brandName || 'MONTAGE CORPORATION'}
+                amountInr={payableInr}
+                amountUsd={selectedTier.payUsd}
+                itemTitle={`Wallet Topup · Pay $${selectedTier.payUsd} -> +$${selectedTier.creditUsd}`}
+                onNotify={onNotify}
+              />
+            )}
             {paymentMethod !== 'YOUPI_UPI' ? (
               <div className="field-group">
-                <label className="field-label">{paymentMethod === 'UPI' ? 'UTR / Reference ID' : 'TX Hash'}</label>
-                <input type="text" className="text-input mono-code" value={utr} onChange={(e) => setUtr(e.target.value)} required minLength={4} />
+                <label className="field-label">{paymentMethod === 'UPI' ? '12-Digit UTR / Reference ID' : 'TX Hash'}</label>
+                <input
+                  type="text"
+                  className="text-input mono-code"
+                  placeholder={paymentMethod === 'UPI' ? 'Paste UTR from PhonePe / GPay / Paytm' : 'Enter TRC20 TX hash'}
+                  value={utr}
+                  onChange={(e) => setUtr(e.target.value)}
+                  required
+                  minLength={4}
+                />
               </div>
             ) : (
               <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginBottom: 14 }}>

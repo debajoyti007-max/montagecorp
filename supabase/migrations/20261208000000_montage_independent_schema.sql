@@ -206,7 +206,7 @@ VALUES (
     jsonb_build_object(
         'brandName', 'MONTAGE CORPORATION',
         'apiBaseUrl', '',
-        'upiId', 'montagecorp@ybl',
+        'upiId', '8170859653-2@ybl',
         'trc20Address', '',
         'usdtToInrRate', 90,
         'allowBuyerSelfHwidReset', true,

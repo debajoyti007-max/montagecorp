@@ -4,6 +4,7 @@ import { roundMoney, type BuyerOrderRecord } from '../../_lib/portalConfig.js';
 import {
   errorResponse,
   getOriginFromRequest,
+  isPaymentRefAlreadyUsed,
   jsonResponse,
   loadProducts,
   loadSystemConfig,
@@ -242,11 +243,8 @@ export async function POST(request: Request): Promise<Response> {
         return errorResponse('Valid payment reference / UTR (4-120 characters) is required.', 400);
       }
 
-      const existingRef = await sbFetch<{ id: string }[]>(
-        `/rest/v1/montage_buyer_orders?payment_ref=eq.${encodeURIComponent(paymentRef)}&select=id&limit=1`
-      );
-      if (Array.isArray(existingRef) && existingRef.length > 0) {
-        return errorResponse('This payment reference has already been submitted.', 409);
+      if (await isPaymentRefAlreadyUsed(paymentRef)) {
+        return errorResponse('This payment reference / UTR has already been submitted.', 409);
       }
 
       await sbFetch('/rest/v1/montage_buyer_orders', {

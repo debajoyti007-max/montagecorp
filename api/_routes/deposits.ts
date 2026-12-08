@@ -3,6 +3,7 @@ import { computeDepositAmounts, resolveTierForDeposit } from '../_lib/portalConf
 import {
   errorResponse,
   getOriginFromRequest,
+  isPaymentRefAlreadyUsed,
   jsonResponse,
   loadSystemConfig,
   readJsonBody,
@@ -108,10 +109,7 @@ export async function POST(request: Request): Promise<Response> {
 
     const method = methodRaw === 'USDT (TRC20)' || methodRaw === 'TRC20' ? 'USDT (TRC20)' : 'UPI';
 
-    const existing = await sbFetch<{ id: string }[]>(
-      `/rest/v1/montage_deposits?utr=eq.${encodeURIComponent(utr)}&select=id&limit=1`
-    );
-    if (Array.isArray(existing) && existing.length > 0) {
+    if (await isPaymentRefAlreadyUsed(utr)) {
       return errorResponse('This payment reference / UTR has already been submitted.', 409);
     }
 
