@@ -11,9 +11,11 @@ import {
   type AccountPermissions,
   type PortalRole,
   type ProductItem,
+  type ProductVariant,
   type ShopBotConfig,
   type SystemConfig
 } from './portalConfig.js';
+import { callSupplierGenerateKey } from './supplier.js';
 
 export interface DbAccountRow {
   id: string;
@@ -24,6 +26,8 @@ export interface DbAccountRow {
   uplink: string;
   status: string;
   permissions: Record<string, unknown>;
+  discount_percent?: number | string;
+  allowed_products?: unknown;
   api_key_hash?: string;
   api_key_enc?: string;
   created_at?: string;
@@ -38,6 +42,8 @@ export interface DbProductRow {
   status: string;
   variants: unknown;
   sort_order?: number;
+  supplier_product_id?: number | null;
+  source?: string;
 }
 
 export interface SessionActor {
@@ -49,6 +55,8 @@ export interface SessionActor {
   uplink: string;
   status: string;
   permissions: AccountPermissions;
+  discountPercent: number;
+  allowedProducts: string[];
   sessionToken: string;
 }
 
@@ -196,6 +204,17 @@ export async function sbRpc<T = Record<string, unknown>>(fnName: string, params:
 
 export function mapAccountToActor(row: DbAccountRow, sessionToken = ''): SessionActor {
   const role = normalizeRole(row.role);
+  const rawDisc = Number(row.discount_percent);
+  const discountPercent =
+    role === 'owner'
+      ? 0
+      : Number.isFinite(rawDisc)
+        ? Math.min(90, Math.max(0, roundMoney(rawDisc)))
+        : 0;
+  const allowedProducts = Array.isArray(row.allowed_products)
+    ? row.allowed_products.map((v) => String(v).trim()).filter(Boolean)
+    : [];
+
   return {
     id: row.id,
     username: row.username,
@@ -205,6 +224,8 @@ export function mapAccountToActor(row: DbAccountRow, sessionToken = ''): Session
     uplink: row.uplink || 'system',
     status: String(row.status || 'ACTIVE').toUpperCase(),
     permissions: mapPermissionsFromDb(row.permissions, row.role),
+    discountPercent,
+    allowedProducts,
     sessionToken
   };
 }
@@ -222,7 +243,7 @@ export async function resolveSessionAccount(request: Request): Promise<SessionAc
   }
 
   const accounts = await sbFetch<DbAccountRow[]>(
-    `/rest/v1/montage_accounts?id=eq.${encodeURIComponent(session.account_id)}&select=id,username,email,role,balance_usd,uplink,status,permissions,created_at&limit=1`
+    `/rest/v1/montage_accounts?id=eq.${encodeURIComponent(session.account_id)}&select=id,username,email,role,balance_usd,uplink,status,permissions,discount_percent,allowed_products,created_at&limit=1`
   );
   const acc = Array.isArray(accounts) ? accounts[0] : null;
   if (!acc || String(acc.status || '').toUpperCase() === 'BANNED') return null;
@@ -234,7 +255,7 @@ export async function resolveApiKeyAccount(apiKey: string): Promise<SessionActor
   if (!apiKey || apiKey.length < 12) return null;
   const incomingHash = hashToken(apiKey);
   const accounts = await sbFetch<DbAccountRow[]>(
-    `/rest/v1/montage_accounts?api_key_hash=eq.${encodeURIComponent(incomingHash)}&select=id,username,email,role,balance_usd,uplink,status,permissions,api_key_hash,created_at&limit=1`
+    `/rest/v1/montage_accounts?api_key_hash=eq.${encodeURIComponent(incomingHash)}&select=id,username,email,role,balance_usd,uplink,status,permissions,discount_percent,allowed_products,api_key_hash,created_at&limit=1`
   );
   const acc = Array.isArray(accounts) ? accounts[0] : null;
   if (!acc || !acc.api_key_hash || !timingSafeEqualStr(incomingHash, acc.api_key_hash)) {
@@ -263,7 +284,7 @@ export async function rotateApiKeyForUser(username: string): Promise<string> {
 
 export async function loadProducts(): Promise<ProductItem[]> {
   const rows = await sbFetch<DbProductRow[]>(
-    '/rest/v1/montage_products?select=id,name,platform,version,download_url,status,variants,sort_order&order=sort_order.asc,created_at.asc'
+    '/rest/v1/montage_products?select=id,name,platform,version,download_url,status,variants,sort_order,supplier_product_id,source&order=sort_order.asc,created_at.asc'
   );
   return (rows ?? []).map((r) => ({
     id: r.id,
@@ -272,6 +293,8 @@ export async function loadProducts(): Promise<ProductItem[]> {
     version: r.version || '1.0.0',
     downloadUrl: r.download_url || '',
     status: r.status === 'MAINTENANCE' || r.status === 'INACTIVE' ? r.status : 'ACTIVE',
+    supplierProductId: typeof r.supplier_product_id === 'number' ? r.supplier_product_id : null,
+    source: r.source === 'manual' ? 'manual' : 'supplier',
     variants: normalizeProductVariants(r.variants)
   }));
 }
@@ -369,6 +392,8 @@ export async function mintLicenseKeys(params: {
 }): Promise<{
   keys: string[];
   totalCostUsd: number;
+  supplierCostUsd: number;
+  profitUsd: number;
   remainingBalanceUsd: number;
   product: string;
   plan: string;
@@ -382,72 +407,202 @@ export async function mintLicenseKeys(params: {
   const products = await loadProducts();
   const activeProducts = products.filter((p) => p.status === 'ACTIVE');
   if (activeProducts.length === 0) {
-    throw new Error('No active products available in catalog.');
+    throw new Error('No active products available in catalog. Sync supplier catalog first.');
   }
 
   const reqProd = (params.productId || '').trim().toLowerCase();
-  const selectedProduct = reqProd
-    ? activeProducts.find((p) => p.id.toLowerCase() === reqProd || p.name.toLowerCase() === reqProd)
-    : activeProducts[0];
+  let selectedProduct: ProductItem | undefined;
+  let selectedVariant: ProductVariant | undefined;
+
+  if (!reqProd && typeof params.durationId === 'number' && Number.isInteger(params.durationId)) {
+    for (const p of activeProducts) {
+      const match = p.variants.find((v) => v.durationId === params.durationId);
+      if (match) {
+        selectedProduct = p;
+        selectedVariant = match;
+        break;
+      }
+    }
+  }
+
+  if (!selectedProduct) {
+    selectedProduct = reqProd
+      ? activeProducts.find(
+          (p) =>
+            p.id.toLowerCase() === reqProd ||
+            p.name.toLowerCase() === reqProd ||
+            (typeof p.supplierProductId === 'number' && String(p.supplierProductId) === reqProd)
+        )
+      : activeProducts[0];
+  }
 
   if (!selectedProduct) {
     throw new Error(`Product "${params.productId}" not found or inactive.`);
   }
 
-  const variants = selectedProduct.variants;
-  let selectedVariant = variants[0];
-
-  if (typeof params.durationId === 'number' && Number.isInteger(params.durationId)) {
-    if (params.durationId < 0 || params.durationId >= variants.length) {
-      throw new Error(`Invalid duration_id ${params.durationId}. Valid range: 0..${variants.length - 1}.`);
-    }
-    selectedVariant = variants[params.durationId];
-  } else if (typeof params.planSlot === 'string' && params.planSlot.trim()) {
-    const targetPlan = params.planSlot.trim().toLowerCase();
-    const matched = variants.find((v) => v.slot.toLowerCase() === targetPlan);
-    if (!matched) {
-      throw new Error(`Invalid plan "${params.planSlot}" for ${selectedProduct.name}.`);
-    }
-    selectedVariant = matched;
+  if (actor.role !== 'owner' && actor.allowedProducts.length > 0 && !actor.allowedProducts.includes(selectedProduct.id)) {
+    throw new Error(`Product "${selectedProduct.name}" is not enabled for your reseller tier.`);
   }
 
-  const qty = Math.min(50, Math.max(1, Math.floor(Number(params.quantity) || 1)));
-  const devicesMax = Math.min(300, Math.max(1, Math.floor(Number(params.devicesMax) || 1)));
-  const prefix = sanitizePrefix(params.prefix || 'MONTAGE');
-  const candidateKeys = Array.from({ length: qty }, () => formatLicenseKey(prefix));
+  const variants = selectedProduct.variants;
+  if (variants.length === 0) {
+    throw new Error(`No duration plans available for ${selectedProduct.name}.`);
+  }
 
-  const res = await sbRpc<{
+  if (!selectedVariant) {
+    if (typeof params.durationId === 'number' && Number.isInteger(params.durationId)) {
+      const bySupDur = variants.find((v) => v.durationId === params.durationId);
+      if (bySupDur) {
+        selectedVariant = bySupDur;
+      } else if (
+        variants.every((v) => v.durationId === undefined) &&
+        params.durationId >= 0 &&
+        params.durationId < variants.length
+      ) {
+        selectedVariant = variants[params.durationId];
+      } else {
+        throw new Error(`Invalid duration_id ${params.durationId} for ${selectedProduct.name}.`);
+      }
+    } else if (typeof params.planSlot === 'string' && params.planSlot.trim()) {
+      const targetPlan = params.planSlot.trim().toLowerCase();
+      const matched = variants.find(
+        (v) => v.slot.toLowerCase() === targetPlan || v.id.toLowerCase() === targetPlan
+      );
+      if (!matched) {
+        throw new Error(`Invalid plan "${params.planSlot}" for ${selectedProduct.name}.`);
+      }
+      selectedVariant = matched;
+    } else {
+      selectedVariant = variants[0];
+    }
+  }
+
+  const qty = Math.min(20, Math.max(1, Math.floor(Number(params.quantity) || 1)));
+  const isSupplierBacked =
+    typeof selectedVariant.durationId === 'number' || typeof selectedProduct.supplierProductId === 'number';
+  const devicesMax = isSupplierBacked ? 1 : Math.min(300, Math.max(1, Math.floor(Number(params.devicesMax) || 1)));
+
+  if (
+    isSupplierBacked &&
+    !selectedVariant.isCustom &&
+    selectedVariant.stock !== undefined &&
+    selectedVariant.stock < qty
+  ) {
+    throw new Error(
+      `Insufficient supplier stock for ${selectedProduct.name} (${selectedVariant.slot}): requested ${qty}, available ${selectedVariant.stock}.`
+    );
+  }
+
+  const cleanIdem = typeof params.idempotencyKey === 'string' ? params.idempotencyKey.trim() : '';
+  const supplierUnitCost = roundMoney(selectedVariant.supplierPriceUsd ?? selectedVariant.priceUsd);
+
+  const reserve = await sbRpc<{
     success?: boolean;
     error?: string;
     idempotent?: boolean;
+    orderRef?: string;
     keys?: string[];
     totalCostUsd?: number;
+    supplierCostUsd?: number;
+    profitUsd?: number;
     remainingBalanceUsd?: number;
     product?: string;
     plan?: string;
-  }>('rpc_montage_mint_keys', {
+  }>('rpc_montage_reserve_mint', {
     p_actor_username: actor.username,
+    p_product_id: selectedProduct.id,
+    p_unit_price_usd: selectedVariant.priceUsd,
+    p_supplier_unit_cost_usd: supplierUnitCost,
+    p_quantity: qty,
+    p_devices_max: devicesMax,
+    p_idem_key: cleanIdem
+  });
+
+  if (!reserve?.success) {
+    throw new Error(reserve?.error || 'Balance reservation failed.');
+  }
+
+  if (reserve.idempotent) {
+    return {
+      keys: Array.isArray(reserve.keys) ? reserve.keys : [],
+      totalCostUsd: roundMoney(Number(reserve.totalCostUsd) || 0),
+      supplierCostUsd: roundMoney(Number(reserve.supplierCostUsd) || 0),
+      profitUsd: roundMoney(Number(reserve.profitUsd) || 0),
+      remainingBalanceUsd: roundMoney(Number(reserve.remainingBalanceUsd) || 0),
+      product: reserve.product || selectedProduct.name,
+      plan: reserve.plan || selectedVariant.slot,
+      idempotent: true
+    };
+  }
+
+  const orderRef = reserve.orderRef || `ORD-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
+  const reservedCost = roundMoney(Number(reserve.totalCostUsd) || 0);
+  const reservedSupCost = roundMoney(Number(reserve.supplierCostUsd) || 0);
+  const supIdemKey = cleanIdem ? `${actor.username}:${cleanIdem}` : orderRef;
+
+  let issuedKeys: string[] = [];
+  if (isSupplierBacked) {
+    try {
+      const upstream = await callSupplierGenerateKey({
+        durationId: selectedVariant.durationId,
+        productId: selectedProduct.supplierProductId ?? undefined,
+        quantity: qty,
+        idempotencyKey: supIdemKey
+      });
+      issuedKeys = upstream.keys;
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : 'Upstream supplier error.';
+      await sbRpc('rpc_montage_refund_mint', {
+        p_actor_username: actor.username,
+        p_refund_usd: reservedCost,
+        p_order_ref: orderRef,
+        p_reason: reason,
+        p_idem_key: cleanIdem
+      }).catch((refundErr) => console.error('CRITICAL refund error for', orderRef, refundErr));
+      throw new Error(reason);
+    }
+  } else {
+    const prefix = sanitizePrefix(params.prefix || 'MONTAGE');
+    issuedKeys = Array.from({ length: qty }, () => formatLicenseKey(prefix));
+  }
+
+  const finalized = await sbRpc<{
+    success?: boolean;
+    error?: string;
+    keys?: string[];
+    totalCostUsd?: number;
+    supplierCostUsd?: number;
+    profitUsd?: number;
+    remainingBalanceUsd?: number;
+    product?: string;
+    plan?: string;
+  }>('rpc_montage_finalize_mint', {
+    p_actor_username: actor.username,
+    p_order_ref: orderRef,
     p_product_id: selectedProduct.id,
     p_product_name: selectedProduct.name,
     p_plan_duration: selectedVariant.slot,
     p_plan_days: selectedVariant.days,
-    p_unit_price_usd: selectedVariant.priceUsd,
-    p_quantity: qty,
     p_devices_max: devicesMax,
-    p_keys: candidateKeys,
-    p_idem_key: typeof params.idempotencyKey === 'string' ? params.idempotencyKey.trim() : ''
+    p_keys: issuedKeys,
+    p_supplier_duration_id: selectedVariant.durationId ?? null,
+    p_supplier_cost_usd: reservedSupCost,
+    p_client_price_usd: reservedCost,
+    p_idem_key: cleanIdem
   });
 
-  if (!res?.success) {
-    throw new Error(res?.error || 'Key generation rejected.');
+  if (!finalized?.success) {
+    throw new Error(finalized?.error || `Failed finalizing minted order ${orderRef}.`);
   }
 
   return {
-    keys: Array.isArray(res.keys) ? res.keys : [],
-    totalCostUsd: roundMoney(Number(res.totalCostUsd) || 0),
-    remainingBalanceUsd: roundMoney(Number(res.remainingBalanceUsd) || 0),
-    product: res.product || selectedProduct.name,
-    plan: res.plan || selectedVariant.slot,
-    idempotent: Boolean(res.idempotent)
+    keys: Array.isArray(finalized.keys) ? finalized.keys : issuedKeys,
+    totalCostUsd: roundMoney(Number(finalized.totalCostUsd) ?? reservedCost),
+    supplierCostUsd: roundMoney(Number(finalized.supplierCostUsd) ?? reservedSupCost),
+    profitUsd: roundMoney(Number(finalized.profitUsd) ?? reservedCost - reservedSupCost),
+    remainingBalanceUsd: roundMoney(Number(finalized.remainingBalanceUsd) || 0),
+    product: finalized.product || selectedProduct.name,
+    plan: finalized.plan || selectedVariant.slot,
+    idempotent: false
   };
 }

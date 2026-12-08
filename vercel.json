@@ -6,6 +6,10 @@
       "destination": "/api/v1/generate_key"
     },
     {
+      "source": "/api/v1/catalog",
+      "destination": "/api/router?route=v1/catalog"
+    },
+    {
       "source": "/api/auth/:action",
       "destination": "/api/router?route=auth/:action"
     },

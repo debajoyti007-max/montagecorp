@@ -6,6 +6,7 @@ import {
   roundMoney,
   type AccountPermissions
 } from '../../_lib/portalConfig.js';
+import { loadSupplierSettings, stripSupplierMarginsForPublic } from '../../_lib/supplier.js';
 import {
   decryptApiToken,
   getOriginFromRequest,
@@ -33,6 +34,11 @@ interface DbLicenseRow {
   expires_at: string | null;
   created_at: string;
   is_paused: boolean;
+  supplier_duration_id?: number | null;
+  supplier_cost_usd?: number | string;
+  client_price_usd?: number | string;
+  profit_usd?: number | string;
+  upstream_ref?: string;
 }
 
 interface DbActivityRow {
@@ -64,7 +70,9 @@ interface DbBuyerOrderRow {
   buyer_email: string;
   product_name: string;
   plan_slot: string;
+  duration_id?: number;
   amount_usd: number | string;
+  supplier_cost_usd?: number | string;
   amount_inr: number | string;
   method: string;
   status: string;
@@ -89,11 +97,12 @@ export async function GET(request: Request): Promise<Response> {
     const needsOwnerSetup = (!ownerRows || ownerRows.length === 0) && Boolean(process.env.MONTAGE_SETUP_KEY?.trim());
 
     if (!actor) {
+      const publicProducts = stripSupplierMarginsForPublic(products.filter((p) => p.status !== 'INACTIVE'));
       return jsonResponse({
         user: null,
         roleView: 'buyer',
         needsOwnerSetup,
-        products,
+        products: publicProducts,
         keys: [],
         activities: [],
         deposits: [],
@@ -108,112 +117,146 @@ export async function GET(request: Request): Promise<Response> {
     const isPrivileged = actor.role === 'owner' || actor.role === 'admin';
     const isOwner = actor.role === 'owner';
 
-    const [allAccounts, allLicenses, allActivities, allDeposits, allOrders, shopBot, ownKeyRow] = await Promise.all([
-      sbFetch<DbAccountRow[]>(
-        '/rest/v1/montage_accounts?select=id,username,email,role,balance_usd,uplink,status,permissions,created_at&order=created_at.desc&limit=500'
-      ),
-      sbFetch<DbLicenseRow[]>(
-        '/rest/v1/montage_licenses?select=id,license_key,product_id,product_name,plan_duration,creator_username,devices_used,devices_max,device_hwid,status,expires_at,created_at,is_paused&order=created_at.desc&limit=500'
-      ),
-      sbFetch<DbActivityRow[]>(
-        '/rest/v1/montage_activities?select=id,title,event_type,product_name,details,actor_username,status,created_at&order=created_at.desc&limit=200'
-      ),
-      sbFetch<DbDepositRow[]>(
-        '/rest/v1/montage_deposits?select=id,payment_id,username,pay_usd,credit_usd,payable_inr,method,utr,status,created_at&order=created_at.desc&limit=200'
-      ),
-      isPrivileged
-        ? sbFetch<DbBuyerOrderRow[]>(
-            '/rest/v1/montage_buyer_orders?select=id,buyer_email,product_name,plan_slot,amount_usd,amount_inr,method,status,license_key,created_at&order=created_at.desc&limit=200'
-          )
-        : Promise.resolve([]),
-      loadShopBotForUser(actor.username),
-      sbFetch<{ api_key_enc?: string }[]>(
-        `/rest/v1/montage_accounts?id=eq.${encodeURIComponent(actor.id)}&select=api_key_enc&limit=1`
-      )
-    ]);
+    const [allAccounts, allLicenses, allActivities, allDeposits, allOrders, shopBot, ownKeyRow, supplierSettings] =
+      await Promise.all([
+        sbFetch<DbAccountRow[]>(
+          '/rest/v1/montage_accounts?select=id,username,email,role,balance_usd,uplink,status,permissions,discount_percent,allowed_products,created_at&order=created_at.desc&limit=500'
+        ),
+        sbFetch<DbLicenseRow[]>(
+          '/rest/v1/montage_licenses?select=id,license_key,product_id,product_name,plan_duration,creator_username,devices_used,devices_max,device_hwid,status,expires_at,created_at,is_paused,supplier_duration_id,supplier_cost_usd,client_price_usd,profit_usd,upstream_ref&order=created_at.desc&limit=500'
+        ),
+        sbFetch<DbActivityRow[]>(
+          '/rest/v1/montage_activities?select=id,title,event_type,product_name,details,actor_username,status,created_at&order=created_at.desc&limit=200'
+        ),
+        sbFetch<DbDepositRow[]>(
+          '/rest/v1/montage_deposits?select=id,payment_id,username,pay_usd,credit_usd,payable_inr,method,utr,status,created_at&order=created_at.desc&limit=200'
+        ),
+        isPrivileged
+          ? sbFetch<DbBuyerOrderRow[]>(
+              '/rest/v1/montage_buyer_orders?select=id,buyer_email,product_name,plan_slot,duration_id,amount_usd,supplier_cost_usd,amount_inr,method,status,license_key,created_at&order=created_at.desc&limit=200'
+            )
+          : Promise.resolve([]),
+        isPrivileged || actor.permissions.telegramBot
+          ? loadShopBotForUser(actor.username)
+          : Promise.resolve({ ...DEFAULT_SHOP_BOT }),
+        isPrivileged || actor.permissions.apiAccess
+          ? sbFetch<{ api_key_enc?: string }[]>(
+              `/rest/v1/montage_accounts?id=eq.${encodeURIComponent(actor.id)}&select=api_key_enc&limit=1`
+            )
+          : Promise.resolve([]),
+        isPrivileged ? loadSupplierSettings() : Promise.resolve(null)
+      ]);
 
-    const visibleAccounts = allAccounts
-      .filter((a) => {
-        if (a.username.toLowerCase() === actor.username.toLowerCase()) return false;
-        if (isOwner) return true;
-        if (isPrivileged) return a.role.toLowerCase() !== 'owner' && isInDownline(allAccounts, actor.username, a.username, false);
-        return (a.uplink || '').trim().toLowerCase() === actor.username.toLowerCase();
-      })
-      .map((a) => ({
-        id: a.id,
-        username: a.username,
-        email: a.email ?? '',
-        role: (String(a.role || 'reseller').toLowerCase() as 'owner' | 'admin' | 'reseller'),
-        balanceUsd: roundMoney(Number(a.balance_usd) || 0),
-        uplink: a.uplink || 'system',
-        status: (String(a.status || 'ACTIVE').toUpperCase() === 'BANNED' ? 'BANNED' : 'ACTIVE') as 'ACTIVE' | 'BANNED',
-        permissions: mapPermissionsFromDb(a.permissions, a.role) as AccountPermissions,
-        createdAt: a.created_at
-      }));
+    const visibleAccounts =
+      isPrivileged || actor.permissions.subResellers
+        ? allAccounts
+            .filter((a) => {
+              if (a.username.toLowerCase() === actor.username.toLowerCase()) return false;
+              if (isOwner) return true;
+              if (isPrivileged) {
+                return a.role.toLowerCase() !== 'owner' && isInDownline(allAccounts, actor.username, a.username, false);
+              }
+              return (a.uplink || '').trim().toLowerCase() === actor.username.toLowerCase();
+            })
+            .map((a) => ({
+              id: a.id,
+              username: a.username,
+              email: a.email ?? '',
+              role: String(a.role || 'reseller').toLowerCase() as 'owner' | 'admin' | 'reseller',
+              balanceUsd: roundMoney(Number(a.balance_usd) || 0),
+              uplink: a.uplink || 'system',
+              status: (String(a.status || 'ACTIVE').toUpperCase() === 'BANNED' ? 'BANNED' : 'ACTIVE') as
+                | 'ACTIVE'
+                | 'BANNED',
+              permissions: mapPermissionsFromDb(a.permissions, a.role) as AccountPermissions,
+              discountPercent: roundMoney(Number(a.discount_percent) || 0),
+              allowedProducts: Array.isArray(a.allowed_products)
+                ? a.allowed_products.map((v) => String(v).trim()).filter(Boolean)
+                : [],
+              createdAt: a.created_at
+            }))
+        : [];
 
-    const visibleKeys = allLicenses
-      .filter((lic) => {
-        if (isOwner) return true;
-        const creator = (lic.creator_username || '').trim().toLowerCase();
-        if (isPrivileged) return isInDownline(allAccounts, actor.username, creator, true);
-        return creator === actor.username.toLowerCase();
-      })
-      .map((lic) => ({
-        id: lic.id,
-        key: lic.license_key,
-        productName: lic.product_name,
-        planDuration: lic.plan_duration,
-        creatorUsername: lic.creator_username,
-        devicesUsed: Number(lic.devices_used) || 0,
-        devicesMax: Number(lic.devices_max) || 1,
-        deviceHwid: lic.device_hwid ?? '',
-        status: (lic.status === 'BANNED' ? 'BANNED' : lic.is_paused ? 'PAUSED' : lic.status) as
-          | 'WAITING'
-          | 'ACTIVE'
-          | 'PAUSED'
-          | 'EXPIRED'
-          | 'BANNED',
-        expiresAt: lic.expires_at ?? null,
-        createdAt: lic.created_at
-      }));
+    const visibleKeys =
+      isPrivileged || actor.permissions.keyHistory
+        ? allLicenses
+            .filter((lic) => {
+              if (isOwner) return true;
+              const creator = (lic.creator_username || '').trim().toLowerCase();
+              if (isPrivileged) return isInDownline(allAccounts, actor.username, creator, true);
+              return creator === actor.username.toLowerCase();
+            })
+            .map((lic) => ({
+              id: lic.id,
+              key: lic.license_key,
+              productName: lic.product_name,
+              planDuration: lic.plan_duration,
+              creatorUsername: lic.creator_username,
+              devicesUsed: Number(lic.devices_used) || 0,
+              devicesMax: Number(lic.devices_max) || 1,
+              deviceHwid: lic.device_hwid ?? '',
+              status: (lic.status === 'BANNED' ? 'BANNED' : lic.is_paused ? 'PAUSED' : lic.status) as
+                | 'WAITING'
+                | 'ACTIVE'
+                | 'PAUSED'
+                | 'EXPIRED'
+                | 'BANNED',
+              expiresAt: lic.expires_at ?? null,
+              createdAt: lic.created_at,
+              ...(isPrivileged
+                ? {
+                    supplierCostUsd: roundMoney(Number(lic.supplier_cost_usd) || 0),
+                    clientPriceUsd: roundMoney(Number(lic.client_price_usd) || 0),
+                    profitUsd: roundMoney(Number(lic.profit_usd) || 0),
+                    upstreamRef: lic.upstream_ref || ''
+                  }
+                : {})
+            }))
+        : [];
 
-    const visibleActivities = allActivities
-      .filter((act) => {
-        if (isOwner) return true;
-        const who = (act.actor_username || '').trim().toLowerCase();
-        if (isPrivileged) return isInDownline(allAccounts, actor.username, who, true);
-        return who === actor.username.toLowerCase();
-      })
-      .map((act) => ({
-        id: act.id,
-        title: act.title,
-        eventType: act.event_type,
-        productName: act.product_name ?? '',
-        details: act.details ?? '',
-        actorUsername: act.actor_username ?? '',
-        status: act.status,
-        createdAt: act.created_at
-      }));
+    const visibleActivities =
+      isPrivileged || actor.permissions.transactions
+        ? allActivities
+            .filter((act) => {
+              if (isOwner) return true;
+              const who = (act.actor_username || '').trim().toLowerCase();
+              if (isPrivileged) return isInDownline(allAccounts, actor.username, who, true);
+              return who === actor.username.toLowerCase();
+            })
+            .map((act) => ({
+              id: act.id,
+              title: act.title,
+              eventType: act.event_type,
+              productName: act.product_name ?? '',
+              details: act.details ?? '',
+              actorUsername: act.actor_username ?? '',
+              status: act.status,
+              createdAt: act.created_at
+            }))
+        : [];
 
-    const visibleDeposits = allDeposits
-      .filter((d) => {
-        if (isOwner) return true;
-        const who = (d.username || '').trim().toLowerCase();
-        if (actor.role === 'admin') return isInDownline(allAccounts, actor.username, who, true);
-        return who === actor.username.toLowerCase();
-      })
-      .map((d) => ({
-        id: d.id,
-        paymentId: d.payment_id,
-        username: d.username,
-        payUsd: roundMoney(Number(d.pay_usd) || 0),
-        creditUsd: roundMoney(Number(d.credit_usd) || 0),
-        payableInr: roundMoney(Number(d.payable_inr) || 0),
-        method: d.method,
-        utr: d.utr,
-        status: (d.status as 'PENDING' | 'COMPLETED' | 'REJECTED'),
-        createdAt: d.created_at
-      }));
+    const visibleDeposits =
+      isPrivileged || actor.permissions.deposits || actor.permissions.addBalance
+        ? allDeposits
+            .filter((d) => {
+              if (isOwner) return true;
+              const who = (d.username || '').trim().toLowerCase();
+              if (actor.role === 'admin') return isInDownline(allAccounts, actor.username, who, true);
+              return who === actor.username.toLowerCase();
+            })
+            .map((d) => ({
+              id: d.id,
+              paymentId: d.payment_id,
+              username: d.username,
+              payUsd: roundMoney(Number(d.pay_usd) || 0),
+              creditUsd: roundMoney(Number(d.credit_usd) || 0),
+              payableInr: roundMoney(Number(d.payable_inr) || 0),
+              method: d.method,
+              utr: d.utr,
+              status: d.status as 'PENDING' | 'COMPLETED' | 'REJECTED',
+              createdAt: d.created_at
+            }))
+        : [];
 
     const buyerOrders = (allOrders ?? []).map((o) => ({
       id: o.id,
@@ -221,15 +264,49 @@ export async function GET(request: Request): Promise<Response> {
       key: o.license_key,
       productName: o.product_name,
       planDuration: o.plan_slot,
+      durationId: o.duration_id ?? 0,
       amountUsd: roundMoney(Number(o.amount_usd) || 0),
+      supplierCostUsd: roundMoney(Number(o.supplier_cost_usd) || 0),
       amountInr: roundMoney(Number(o.amount_inr) || 0),
       method: o.method,
-      status: (o.status as 'PENDING' | 'COMPLETED' | 'REJECTED'),
+      status: o.status as 'PENDING' | 'COMPLETED' | 'REJECTED',
       createdAt: o.created_at
     }));
 
     const encryptedKey = Array.isArray(ownKeyRow) ? ownKeyRow[0]?.api_key_enc || '' : '';
     const apiKey = encryptedKey ? decryptApiToken(encryptedKey) : '';
+
+    const visibleProducts = isPrivileged
+      ? products
+      : stripSupplierMarginsForPublic(
+          products.filter(
+            (p) =>
+              p.status !== 'INACTIVE' &&
+              (actor.allowedProducts.length === 0 || actor.allowedProducts.includes(p.id))
+          )
+        );
+
+    const financeSummary = isPrivileged
+      ? {
+          totalRevenueUsd: roundMoney(visibleKeys.reduce((acc, k) => acc + (k.clientPriceUsd ?? 0), 0)),
+          totalSupplierCostUsd: roundMoney(visibleKeys.reduce((acc, k) => acc + (k.supplierCostUsd ?? 0), 0)),
+          netProfitUsd: roundMoney(visibleKeys.reduce((acc, k) => acc + (k.profitUsd ?? 0), 0)),
+          mintedKeysCount: visibleKeys.length
+        }
+      : undefined;
+
+    const supplierPublic =
+      isOwner && supplierSettings
+        ? supplierSettings.publicConfig
+        : isPrivileged && supplierSettings
+          ? {
+              apiUrl: '',
+              hasToken: supplierSettings.publicConfig.hasToken,
+              maskedToken: '',
+              defaultMarkupPercent: supplierSettings.publicConfig.defaultMarkupPercent,
+              lastSyncedAt: supplierSettings.publicConfig.lastSyncedAt
+            }
+          : undefined;
 
     return jsonResponse({
       user: {
@@ -241,11 +318,13 @@ export async function GET(request: Request): Promise<Response> {
         uplink: actor.uplink,
         status: actor.status,
         permissions: actor.permissions,
+        discountPercent: actor.discountPercent,
+        allowedProducts: actor.allowedProducts,
         apiKey
       },
       roleView: actor.role,
       needsOwnerSetup: false,
-      products,
+      products: visibleProducts,
       keys: visibleKeys,
       activities: visibleActivities,
       deposits: visibleDeposits,
@@ -253,6 +332,8 @@ export async function GET(request: Request): Promise<Response> {
       buyerOrders,
       shopBot,
       system: hydratedSystem,
+      ...(supplierPublic ? { supplier: supplierPublic } : {}),
+      ...(financeSummary ? { financeSummary } : {}),
       depositTiers: DEPOSIT_TIERS
     });
   } catch (err) {

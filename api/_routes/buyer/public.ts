@@ -25,7 +25,8 @@ interface PublicLicenseRow {
 export async function POST(request: Request): Promise<Response> {
   try {
     const body = await readJsonBody<{
-      action?: 'verify' | 'reset_hwid' | 'order';
+      action?: 'verify' | 'reset_hwid' | 'order' | 'track_order';
+      orderId?: string;
       licenseKey?: string;
       productId?: string;
       planSlot?: string;
@@ -113,6 +114,10 @@ export async function POST(request: Request): Promise<Response> {
       const variant = prod.variants.find((v) => v.slot.toLowerCase() === planSlot.toLowerCase());
       if (!variant) return errorResponse('Invalid plan variant selected.', 400);
 
+      if (variant.durationId !== undefined && !variant.isCustom && (variant.stock ?? 0) < 1) {
+        return errorResponse('Selected duration is currently out of stock.', 409);
+      }
+
       const existingRef = await sbFetch<{ id: string }[]>(
         `/rest/v1/montage_buyer_orders?payment_ref=eq.${encodeURIComponent(paymentRef)}&select=id&limit=1`
       );
@@ -123,6 +128,7 @@ export async function POST(request: Request): Promise<Response> {
       const orderId = `MC_ORD_${crypto.randomBytes(5).toString('hex').toUpperCase()}`;
       const amountUsd = roundMoney(variant.priceUsd);
       const amountInr = roundMoney(variant.priceUsd * Math.max(1, system.usdtToInrRate));
+      const supplierCostUsd = roundMoney(variant.supplierPriceUsd ?? 0);
       const nowIso = new Date().toISOString();
 
       await sbFetch('/rest/v1/montage_buyer_orders', {
@@ -135,6 +141,8 @@ export async function POST(request: Request): Promise<Response> {
           product_name: prod.name,
           plan_slot: variant.slot,
           plan_days: variant.days,
+          duration_id: variant.durationId ?? 0,
+          supplier_cost_usd: supplierCostUsd,
           amount_usd: amountUsd,
           amount_inr: amountInr,
           method,
@@ -160,6 +168,51 @@ export async function POST(request: Request): Promise<Response> {
       };
 
       return jsonResponse({ success: true, order });
+    }
+
+    if (body.action === 'track_order') {
+      const orderId = typeof body.orderId === 'string' ? body.orderId.trim().toUpperCase() : '';
+      const buyerEmail = typeof body.buyerEmail === 'string' ? body.buyerEmail.trim().toLowerCase() : '';
+      if (!orderId || !buyerEmail || !buyerEmail.includes('@')) {
+        return errorResponse('Valid Order ID and checkout email address are required.', 400);
+      }
+
+      const rows = await sbFetch<
+        {
+          id: string;
+          buyer_email: string;
+          product_name: string;
+          plan_slot: string;
+          amount_usd: number | string;
+          amount_inr: number | string;
+          method: string;
+          status: string;
+          license_key: string;
+          created_at: string;
+        }[]
+      >(
+        `/rest/v1/montage_buyer_orders?id=eq.${encodeURIComponent(orderId)}&select=id,buyer_email,product_name,plan_slot,amount_usd,amount_inr,method,status,license_key,created_at&limit=1`
+      );
+
+      const ord = Array.isArray(rows) ? rows[0] : null;
+      if (!ord || ord.buyer_email.trim().toLowerCase() !== buyerEmail) {
+        return errorResponse('No matching order found for that Order ID and email.', 404);
+      }
+
+      const tracked: BuyerOrderRecord = {
+        id: ord.id,
+        buyerEmail: ord.buyer_email,
+        key: ord.license_key,
+        productName: ord.product_name,
+        planDuration: ord.plan_slot,
+        amountUsd: roundMoney(Number(ord.amount_usd) || 0),
+        amountInr: roundMoney(Number(ord.amount_inr) || 0),
+        method: ord.method,
+        status: (ord.status as BuyerOrderRecord['status']) || 'PENDING',
+        createdAt: ord.created_at
+      };
+
+      return jsonResponse({ success: true, order: tracked });
     }
 
     return errorResponse('Unsupported buyer action.', 400);

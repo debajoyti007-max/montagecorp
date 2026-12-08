@@ -19,6 +19,10 @@ export interface ProductVariant {
   label: string;
   days: number;
   priceUsd: number;
+  supplierPriceUsd?: number;
+  durationId?: number;
+  stock?: number;
+  isCustom?: boolean;
 }
 
 export interface ProductItem {
@@ -28,7 +32,17 @@ export interface ProductItem {
   version: string;
   downloadUrl: string;
   status: 'ACTIVE' | 'MAINTENANCE' | 'INACTIVE';
+  supplierProductId?: number | null;
+  source?: 'supplier' | 'manual';
   variants: ProductVariant[];
+}
+
+export interface SupplierConfigPublic {
+  apiUrl: string;
+  hasToken: boolean;
+  maskedToken: string;
+  defaultMarkupPercent: number;
+  lastSyncedAt: string;
 }
 
 export interface DepositTier {
@@ -65,7 +79,9 @@ export interface BuyerOrderRecord {
   key: string;
   productName: string;
   planDuration: string;
+  durationId?: number;
   amountUsd: number;
+  supplierCostUsd?: number;
   amountInr: number;
   method: string;
   status: 'PENDING' | 'COMPLETED' | 'REJECTED';
@@ -197,32 +213,60 @@ export function sanitizePrefix(raw: unknown): string {
 export function normalizePlatform(raw: unknown): ProductItem['platform'] {
   const s = typeof raw === 'string' ? raw.toLowerCase() : '';
   if (s.includes('ios') && s.includes('android')) return 'Cross-Platform';
-  if (s.includes('ios')) return 'iOS';
-  if (s.includes('desktop') || s.includes('pc') || s.includes('win')) return 'Desktop';
-  return 'Android';
+  if (s.includes('ios') || s.includes('iphone') || s.includes('ipad')) return 'iOS';
+  if (s.includes('desktop') || s.includes('pc') || s.includes('win') || s.includes('mac')) return 'Desktop';
+  if (s.includes('android') || s.includes('apk')) return 'Android';
+  return 'Cross-Platform';
+}
+
+export function parseDurationDays(durationLabel: string): number {
+  const s = String(durationLabel || '').trim().toLowerCase();
+  const numMatch = /(\d+(?:\.\d+)?)/.exec(s);
+  const val = numMatch ? Number(numMatch[1]) : 1;
+  if (!Number.isFinite(val) || val <= 0) return 1;
+  if (s.includes('hour') || s.includes('hr')) return Math.max(0.04, roundMoney(val / 24));
+  if (s.includes('week')) return roundMoney(val * 7);
+  if (s.includes('month')) return roundMoney(val * 30);
+  if (s.includes('year')) return roundMoney(val * 365);
+  if (s.includes('life')) return 3650;
+  return roundMoney(val);
 }
 
 export function normalizeProductVariants(raw: unknown): ProductVariant[] {
   if (!Array.isArray(raw) || raw.length === 0) {
-    return [
-      { id: 'var-0-1d', slot: '1 Day', label: '1 Day — $2.00', days: 1, priceUsd: 2 },
-      { id: 'var-1-7d', slot: '7 Days', label: '7 Days — $4.00', days: 7, priceUsd: 4 },
-      { id: 'var-2-31d', slot: '31 Days', label: '31 Days — $10.00', days: 31, priceUsd: 10 }
-    ];
+    return [];
   }
 
   return raw.map((entry, idx) => {
     const rec = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {};
     const slot = typeof rec.slot === 'string' && rec.slot.trim() ? rec.slot.trim() : `Slot ${idx + 1}`;
-    const days = Math.max(0.01, Number(rec.days) || 1);
+    const days = Math.max(0.01, Number(rec.days) || parseDurationDays(slot));
     const priceUsd = Math.max(0, roundMoney(Number(rec.priceUsd) || 0));
     const id = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : `var-${idx}`;
+    const supplierPriceUsd =
+      rec.supplierPriceUsd !== undefined && Number.isFinite(Number(rec.supplierPriceUsd))
+        ? Math.max(0, roundMoney(Number(rec.supplierPriceUsd)))
+        : undefined;
+    const durationId =
+      rec.durationId !== undefined && Number.isInteger(Number(rec.durationId))
+        ? Number(rec.durationId)
+        : undefined;
+    const stock =
+      rec.stock !== undefined && Number.isFinite(Number(rec.stock))
+        ? Math.max(0, Math.floor(Number(rec.stock)))
+        : undefined;
+    const isCustom = typeof rec.isCustom === 'boolean' ? rec.isCustom : undefined;
+
     return {
       id,
       slot,
       label: `${slot} — $${priceUsd.toFixed(2)}`,
       days,
-      priceUsd
+      priceUsd,
+      ...(supplierPriceUsd !== undefined ? { supplierPriceUsd } : {}),
+      ...(durationId !== undefined ? { durationId } : {}),
+      ...(stock !== undefined ? { stock } : {}),
+      ...(isCustom !== undefined ? { isCustom } : {})
     };
   });
 }

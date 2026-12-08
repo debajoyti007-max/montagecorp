@@ -96,6 +96,7 @@ export const portalApi = {
   generateKeys(payload: {
     productId: string;
     planSlot: string;
+    durationId?: number;
     quantity: number;
     devicesMax: number;
     prefix: string;
@@ -155,6 +156,8 @@ export const portalApi = {
     role: 'reseller' | 'admin';
     initialBalanceUsd: number;
     permissions: AccountPermissions;
+    discountPercent?: number;
+    allowedProducts?: string[];
   }): Promise<{ success: boolean }> {
     return apiRequest('/api/accounts/manage', {
       method: 'POST',
@@ -162,10 +165,15 @@ export const portalApi = {
     });
   },
 
-  updateAccountPermissions(targetUsername: string, permissions: AccountPermissions): Promise<{ success: boolean }> {
+  updateAccountPermissions(
+    targetUsername: string,
+    permissions: AccountPermissions,
+    discountPercent?: number,
+    allowedProducts?: string[]
+  ): Promise<{ success: boolean }> {
     return apiRequest('/api/accounts/manage', {
       method: 'POST',
-      body: JSON.stringify({ type: 'permissions', targetUsername, permissions })
+      body: JSON.stringify({ type: 'permissions', targetUsername, permissions, discountPercent, allowedProducts })
     });
   },
 
@@ -194,6 +202,31 @@ export const portalApi = {
     return apiRequest('/api/admin/action', {
       method: 'POST',
       body: JSON.stringify({ type: 'save_system', system })
+    });
+  },
+
+  syncSupplierCatalog(): Promise<{ syncedCount: number; variantCount: number; lastSyncedAt: string }> {
+    return apiRequest('/api/admin/action', {
+      method: 'POST',
+      body: JSON.stringify({ type: 'sync_supplier' })
+    });
+  },
+
+  applyCatalogMarkup(markupPercent: number): Promise<{ syncedCount: number; variantCount: number; lastSyncedAt: string }> {
+    return apiRequest('/api/admin/action', {
+      method: 'POST',
+      body: JSON.stringify({ type: 'apply_markup', markupPercent })
+    });
+  },
+
+  saveSupplierConfig(supplier: {
+    apiUrl?: string;
+    apiToken?: string;
+    defaultMarkupPercent?: number;
+  }): Promise<{ success: boolean }> {
+    return apiRequest('/api/admin/action', {
+      method: 'POST',
+      body: JSON.stringify({ type: 'save_supplier', supplier })
     });
   },
 
@@ -254,6 +287,13 @@ export const portalApi = {
     return apiRequest('/api/buyer/public', {
       method: 'POST',
       body: JSON.stringify({ action: 'order', ...payload })
+    });
+  },
+
+  trackBuyerOrder(orderId: string, buyerEmail: string): Promise<{ order: BuyerOrderRecord }> {
+    return apiRequest('/api/buyer/public', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'track_order', orderId, buyerEmail })
     });
   }
 };

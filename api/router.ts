@@ -10,11 +10,13 @@ import { POST as keysActionPost } from './_routes/keys/action.js';
 import { POST as keysGeneratePost } from './_routes/keys/generate.js';
 import { POST as portalSettingsPost } from './_routes/portal/settings.js';
 import { GET as portalStateGet } from './_routes/portal/state.js';
+import { GET as v1CatalogGet } from './_routes/v1/catalog.js';
 
 type RouteHandler = (request: Request) => Promise<Response>;
 
 const GET_ROUTES = new Map<string, RouteHandler>([
-  ['portal/state', portalStateGet]
+  ['portal/state', portalStateGet],
+  ['v1/catalog', v1CatalogGet]
 ]);
 
 const POST_ROUTES = new Map<string, RouteHandler>([

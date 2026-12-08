@@ -16,12 +16,19 @@ import {
   formatLicenseKey,
   hashToken,
   isInDownline,
+  mintLicenseKeys,
   timingSafeEqualStr
 } from '../.api-dist/_lib/supabase.js';
+import { fetchSupplierCatalog } from '../.api-dist/_lib/supplier.js';
 import { GET as routerGet, POST as routerPost } from '../.api-dist/router.js';
 import { POST as v1GeneratePost } from '../.api-dist/v1/generate_key.js';
 import { POST as v1VerifyPost } from '../.api-dist/v1/verify_key.js';
 import { GET as stateGet } from '../.api-dist/_routes/portal/state.js';
+
+function restoreEnv(key, prev) {
+  if (prev === undefined) delete process.env[key];
+  else process.env[key] = prev;
+}
 
 function loadEnvLocalIfPresent() {
   const envPath = path.join(process.cwd(), '.env.local');
@@ -71,11 +78,16 @@ test('sanitizePrefix blocks reserved owner/master tokens and formats secure keys
   assert.match(key, /^MONTAGE-[23456789A-HJ-NP-Z]{4}-[23456789A-HJ-NP-Z]{4}-[23456789A-HJ-NP-Z]{4}$/);
 });
 
-test('normalizeProductVariants formats USD labels consistently', () => {
-  const variants = normalizeProductVariants([{ id: 'v0', slot: '1 Day', days: 1, priceUsd: 2 }]);
+test('normalizeProductVariants preserves supplier metadata consistently', () => {
+  const variants = normalizeProductVariants([
+    { id: 'dur-5', slot: '1 Day', days: 1, priceUsd: 2.5, supplierPriceUsd: 2, durationId: 5, stock: 14, isCustom: false }
+  ]);
   assert.equal(variants.length, 1);
-  assert.equal(variants[0].priceUsd, 2);
-  assert.equal(variants[0].label, '1 Day — $2.00');
+  assert.equal(variants[0].priceUsd, 2.5);
+  assert.equal(variants[0].supplierPriceUsd, 2);
+  assert.equal(variants[0].durationId, 5);
+  assert.equal(variants[0].stock, 14);
+  assert.equal(variants[0].label, '1 Day — $2.50');
 });
 
 test('token hashing and downline isolation checks', () => {
@@ -101,6 +113,9 @@ test('token hashing and downline isolation checks', () => {
 test('HTTP handler authentication and validation boundaries', async () => {
   const r1 = await v1GeneratePost(new Request('https://montage.test/api/v1/generate_key', { method: 'POST', body: '{}' }));
   assert.equal(r1.status, 401);
+
+  const rCatalog = await routerGet(new Request('https://montage.test/api/router?route=v1/catalog'));
+  assert.equal(rCatalog.status, 401);
 
   const rVerify = await v1VerifyPost(new Request('https://montage.test/api/v1/verify_key', { method: 'POST', body: '{}' }));
   assert.equal(rVerify.status, 400);
@@ -152,7 +167,384 @@ test('HTTP handler authentication and validation boundaries', async () => {
   assert.equal(r5.status, 400);
 });
 
-test('GET /api/portal/state queries independent montage_* tables without GreenVest data', async (t) => {
+test('Two-Phase Saga mintLicenseKeys succeeds via mocked upstream supplier and finalizes profit', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevUrl = process.env.SUPABASE_URL;
+  const prevKey = process.env.SUPABASE_SECRET_KEY;
+  const prevSupUrl = process.env.SUPPLIER_API_URL;
+  const prevSupTok = process.env.SUPPLIER_API_TOKEN;
+
+  process.env.SUPABASE_URL = 'https://mock-sb.supabase.co';
+  process.env.SUPABASE_SECRET_KEY = 'mock-secret-key-value';
+  process.env.SUPPLIER_API_URL = 'https://mock-supplier.example/api/v1';
+  process.env.SUPPLIER_API_TOKEN = 'mock-supplier-token';
+
+  const calls = [];
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    const body = init?.body ? JSON.parse(String(init.body)) : null;
+    calls.push({ url, body });
+
+    if (url.includes('/rest/v1/montage_products')) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 'sup-100001-alpha',
+            name: 'Alpha Regedit iOS',
+            platform: 'iOS',
+            version: '1.0.0',
+            download_url: '',
+            status: 'ACTIVE',
+            supplier_product_id: 100001,
+            source: 'supplier',
+            variants: [
+              { id: 'dur-65', slot: '1 Day', days: 1, priceUsd: 1.0, supplierPriceUsd: 0.3, durationId: 65, stock: 50, isCustom: false }
+            ]
+          }
+        ]),
+        { status: 200 }
+      );
+    }
+
+    if (url.includes('/rest/v1/montage_config?key=eq.supplier_settings')) {
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+
+    if (url.includes('/rest/v1/rpc/rpc_montage_reserve_mint')) {
+      return new Response(
+        JSON.stringify({
+          success: true,
+          idempotent: false,
+          reserved: true,
+          orderRef: 'ORD-MOCK-001',
+          totalCostUsd: 0.9,
+          supplierCostUsd: 0.3,
+          remainingBalanceUsd: 9.1
+        }),
+        { status: 200 }
+      );
+    }
+
+    if (url.endsWith('/generate_key.php')) {
+      assert.equal(body.duration_id, 65);
+      assert.equal(body.quantity, 1);
+      return new Response(JSON.stringify({ ok: true, keys: ['SUP-ALPHA-REAL-0001'] }), { status: 200 });
+    }
+
+    if (url.includes('/rest/v1/rpc/rpc_montage_finalize_mint')) {
+      assert.deepEqual(body.p_keys, ['SUP-ALPHA-REAL-0001']);
+      assert.equal(body.p_supplier_cost_usd, 0.3);
+      assert.equal(body.p_client_price_usd, 0.9);
+      return new Response(
+        JSON.stringify({
+          success: true,
+          keys: ['SUP-ALPHA-REAL-0001'],
+          totalCostUsd: 0.9,
+          supplierCostUsd: 0.3,
+          profitUsd: 0.6,
+          remainingBalanceUsd: 9.1,
+          product: 'Alpha Regedit iOS',
+          plan: '1 Day'
+        }),
+        { status: 200 }
+      );
+    }
+
+    throw new Error(`Unexpected fetch URL: ${url}`);
+  };
+
+  try {
+    const result = await mintLicenseKeys({
+      actor: {
+        id: 'acc-1',
+        username: 'reseller_pro',
+        email: 'r@example.com',
+        role: 'reseller',
+        balanceUsd: 10,
+        uplink: 'owner',
+        status: 'ACTIVE',
+        permissions: { ...DEFAULT_SELLER_PERMISSIONS },
+        discountPercent: 10,
+        allowedProducts: [],
+        sessionToken: 'sess'
+      },
+      durationId: 65,
+      quantity: 1,
+      idempotencyKey: 'order-abc'
+    });
+
+    assert.deepEqual(result.keys, ['SUP-ALPHA-REAL-0001']);
+    assert.equal(result.totalCostUsd, 0.9);
+    assert.equal(result.supplierCostUsd, 0.3);
+    assert.equal(result.profitUsd, 0.6);
+    assert.equal(result.remainingBalanceUsd, 9.1);
+    assert.ok(calls.some((c) => c.url.endsWith('/generate_key.php')));
+  } finally {
+    globalThis.fetch = prevFetch;
+    restoreEnv('SUPABASE_URL', prevUrl);
+    restoreEnv('SUPABASE_SECRET_KEY', prevKey);
+    restoreEnv('SUPPLIER_API_URL', prevSupUrl);
+    restoreEnv('SUPPLIER_API_TOKEN', prevSupTok);
+  }
+});
+
+test('Two-Phase Saga automatically refunds balance when upstream generate_key fails', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevUrl = process.env.SUPABASE_URL;
+  const prevKey = process.env.SUPABASE_SECRET_KEY;
+  const prevSupUrl = process.env.SUPPLIER_API_URL;
+  const prevSupTok = process.env.SUPPLIER_API_TOKEN;
+
+  process.env.SUPABASE_URL = 'https://mock-sb.supabase.co';
+  process.env.SUPABASE_SECRET_KEY = 'mock-secret-key-value';
+  process.env.SUPPLIER_API_URL = 'https://mock-supplier.example/api/v1';
+  process.env.SUPPLIER_API_TOKEN = 'mock-supplier-token';
+
+  let refundPayload = null;
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    const body = init?.body ? JSON.parse(String(init.body)) : null;
+
+    if (url.includes('/rest/v1/montage_products')) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 'sup-100001-alpha',
+            name: 'Alpha Regedit iOS',
+            platform: 'iOS',
+            version: '1.0.0',
+            download_url: '',
+            status: 'ACTIVE',
+            supplier_product_id: 100001,
+            source: 'supplier',
+            variants: [
+              { id: 'dur-65', slot: '1 Day', days: 1, priceUsd: 2.0, supplierPriceUsd: 1.5, durationId: 65, stock: 5, isCustom: false }
+            ]
+          }
+        ]),
+        { status: 200 }
+      );
+    }
+
+    if (url.includes('/rest/v1/montage_config?key=eq.supplier_settings')) {
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+
+    if (url.includes('/rest/v1/rpc/rpc_montage_reserve_mint')) {
+      return new Response(
+        JSON.stringify({
+          success: true,
+          reserved: true,
+          orderRef: 'ORD-REFUND-99',
+          totalCostUsd: 2.0,
+          supplierCostUsd: 1.5,
+          remainingBalanceUsd: 3.0
+        }),
+        { status: 200 }
+      );
+    }
+
+    if (url.endsWith('/generate_key.php')) {
+      return new Response(JSON.stringify({ ok: false, error: 'Upstream supplier balance exhausted' }), { status: 400 });
+    }
+
+    if (url.includes('/rest/v1/rpc/rpc_montage_refund_mint')) {
+      refundPayload = body;
+      return new Response(JSON.stringify({ success: true, refundedUsd: 2.0, balanceUsd: 5.0 }), { status: 200 });
+    }
+
+    throw new Error(`Unexpected fetch URL: ${url}`);
+  };
+
+  try {
+    await assert.rejects(
+      () =>
+        mintLicenseKeys({
+          actor: {
+            id: 'acc-1',
+            username: 'reseller_pro',
+            email: 'r@example.com',
+            role: 'reseller',
+            balanceUsd: 5,
+            uplink: 'owner',
+            status: 'ACTIVE',
+            permissions: { ...DEFAULT_SELLER_PERMISSIONS },
+            discountPercent: 0,
+            allowedProducts: [],
+            sessionToken: 'sess'
+          },
+          durationId: 65,
+          quantity: 1
+        }),
+      /Upstream supplier balance exhausted/
+    );
+
+    assert.ok(refundPayload);
+    assert.equal(refundPayload.p_order_ref, 'ORD-REFUND-99');
+    assert.equal(refundPayload.p_refund_usd, 2.0);
+  } finally {
+    globalThis.fetch = prevFetch;
+    restoreEnv('SUPABASE_URL', prevUrl);
+    restoreEnv('SUPABASE_SECRET_KEY', prevKey);
+    restoreEnv('SUPPLIER_API_URL', prevSupUrl);
+    restoreEnv('SUPPLIER_API_TOKEN', prevSupTok);
+  }
+});
+
+test('Reseller sub-seller creation clamps escalated permissions, discount, and product allowlist', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevUrl = process.env.SUPABASE_URL;
+  const prevKey = process.env.SUPABASE_SECRET_KEY;
+
+  process.env.SUPABASE_URL = 'https://mock-sb.supabase.co';
+  process.env.SUPABASE_SECRET_KEY = 'mock-secret-key-value';
+
+  let createRpcBody = null;
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    const body = init?.body ? JSON.parse(String(init.body)) : null;
+
+    if (url.includes('/rest/v1/montage_sessions')) {
+      return new Response(
+        JSON.stringify([{ account_id: 'res-uuid-1', expires_at: new Date(Date.now() + 3600000).toISOString() }]),
+        { status: 200 }
+      );
+    }
+
+    if (url.includes('/rest/v1/montage_accounts')) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 'res-uuid-1',
+            username: 'parent_reseller',
+            email: 'p@example.com',
+            role: 'reseller',
+            balance_usd: 50,
+            uplink: 'mc_owner',
+            status: 'ACTIVE',
+            discount_percent: 10,
+            allowed_products: ['sup-100001-alpha'],
+            permissions: {
+              ...DEFAULT_SELLER_PERMISSIONS,
+              subResellers: true,
+              deviceReset: false,
+              apiAccess: false
+            }
+          }
+        ]),
+        { status: 200 }
+      );
+    }
+
+    if (url.includes('/rest/v1/rpc/rpc_montage_create_account')) {
+      createRpcBody = body;
+      return new Response(JSON.stringify({ success: true, username: body.p_username }), { status: 200 });
+    }
+
+    throw new Error(`Unexpected fetch URL: ${url}`);
+  };
+
+  try {
+    const adminAttempt = await routerPost(
+      new Request('https://montage.test/api/router?route=accounts/manage', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer mc_sess_test' },
+        body: JSON.stringify({
+          type: 'create',
+          username: 'rogue_admin',
+          password: 'password123',
+          role: 'admin'
+        })
+      })
+    );
+    assert.equal(adminAttempt.status, 403);
+
+    const subAttempt = await routerPost(
+      new Request('https://montage.test/api/router?route=accounts/manage', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer mc_sess_test' },
+        body: JSON.stringify({
+          type: 'create',
+          username: 'sub_seller_1',
+          email: 'sub@example.com',
+          password: 'password123',
+          role: 'reseller',
+          discountPercent: 75,
+          allowedProducts: ['sup-999-disallowed'],
+          permissions: {
+            ...DEFAULT_SELLER_PERMISSIONS,
+            deviceReset: true,
+            apiAccess: true
+          }
+        })
+      })
+    );
+    assert.equal(subAttempt.status, 200);
+    assert.ok(createRpcBody);
+    assert.equal(createRpcBody.p_permissions.deviceReset, false);
+    assert.equal(createRpcBody.p_permissions.apiAccess, false);
+    assert.equal(createRpcBody.p_discount_percent, 10);
+    assert.deepEqual(createRpcBody.p_allowed_products, ['sup-100001-alpha']);
+  } finally {
+    globalThis.fetch = prevFetch;
+    restoreEnv('SUPABASE_URL', prevUrl);
+    restoreEnv('SUPABASE_SECRET_KEY', prevKey);
+  }
+});
+
+test('Buyer track_order enforces matching email and returns fulfilled key', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevUrl = process.env.SUPABASE_URL;
+  const prevKey = process.env.SUPABASE_SECRET_KEY;
+
+  process.env.SUPABASE_URL = 'https://mock-sb.supabase.co';
+  process.env.SUPABASE_SECRET_KEY = 'mock-secret-key-value';
+
+  globalThis.fetch = async () =>
+    new Response(
+      JSON.stringify([
+        {
+          id: 'MC_ORD_ABC12',
+          buyer_email: 'buyer@example.com',
+          product_name: 'Alpha Regedit iOS',
+          plan_slot: '1 Day',
+          amount_usd: 1.0,
+          amount_inr: 90,
+          method: 'UPI',
+          status: 'COMPLETED',
+          license_key: 'SUP-REAL-BUYER-KEY',
+          created_at: new Date().toISOString()
+        }
+      ]),
+      { status: 200 }
+    );
+
+  try {
+    const wrongEmailRes = await routerPost(
+      new Request('https://montage.test/api/router?route=buyer/public', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'track_order', orderId: 'MC_ORD_ABC12', buyerEmail: 'stranger@example.com' })
+      })
+    );
+    assert.equal(wrongEmailRes.status, 404);
+
+    const okRes = await routerPost(
+      new Request('https://montage.test/api/router?route=buyer/public', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'track_order', orderId: 'mc_ord_abc12', buyerEmail: 'BUYER@example.com' })
+      })
+    );
+    assert.equal(okRes.status, 200);
+    const body = await okRes.json();
+    assert.equal(body.order.key, 'SUP-REAL-BUYER-KEY');
+  } finally {
+    globalThis.fetch = prevFetch;
+    restoreEnv('SUPABASE_URL', prevUrl);
+    restoreEnv('SUPABASE_SECRET_KEY', prevKey);
+  }
+});
+
+test('GET /api/portal/state exposes synced supplier catalog publicly without wholesale cost or dummy products', async (t) => {
   if (!loadEnvLocalIfPresent()) {
     t.skip('.env.local not present');
     return;
@@ -163,14 +555,33 @@ test('GET /api/portal/state queries independent montage_* tables without GreenVe
   assert.equal(body.user, null);
   assert.equal(body.roleView, 'buyer');
   assert.ok(Array.isArray(body.products));
-  assert.ok(body.products.length >= 3);
+  assert.ok(body.products.length > 0);
+  assert.equal(body.products.some((p) => p.name === 'Montage Studio iOS' || p.name === 'Montage Studio Android' || p.name === 'Montage Core Desktop'), false);
   assert.equal(body.products.some((p) => p.name.includes('Free Fire')), false);
-  assert.ok(body.products.some((p) => p.name === 'Montage Studio iOS'));
-  assert.equal(body.products[0].variants[0].priceUsd, 2);
+  for (const p of body.products) {
+    assert.equal(p.supplierProductId, undefined);
+    for (const v of p.variants) {
+      assert.equal(v.supplierPriceUsd, undefined);
+    }
+  }
   assert.deepEqual(body.buyerOrders, []);
   const serialized = JSON.stringify(body);
   assert.equal(serialized.includes('sb_secret_'), false);
+  assert.equal(serialized.includes('VSD_'), false);
   assert.equal(serialized.includes('rymon_'), false);
+});
+
+test('Read-only fetchSupplierCatalog returns valid live catalog entries without spending balance', async (t) => {
+  if (!loadEnvLocalIfPresent() || !process.env.SUPPLIER_API_TOKEN) {
+    t.skip('SUPPLIER_API_TOKEN not configured');
+    return;
+  }
+  const items = await fetchSupplierCatalog();
+  assert.ok(Array.isArray(items) && items.length > 0);
+  assert.ok(typeof items[0].duration_id === 'number');
+  assert.ok(typeof items[0].product_id === 'number');
+  assert.ok(typeof items[0].name === 'string' && items[0].name.length > 0);
+  assert.ok(typeof items[0].price === 'number');
 });
 
 test('public anon key cannot invoke rpc_montage_create_account or read montage_accounts', async (t) => {

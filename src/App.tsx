@@ -249,7 +249,20 @@ export const App: React.FC = () => {
         )}
 
         {activePage === 'buyer-orders' && (
-          <BuyerOrdersView orders={data.buyerOrders} products={data.products} />
+          <BuyerOrdersView
+            orders={data.buyerOrders}
+            products={data.products}
+            onTrackOrder={async (orderId, buyerEmail) => {
+              try {
+                const res = await portalApi.trackBuyerOrder(orderId, buyerEmail);
+                return res.order;
+              } catch (err) {
+                notify('error', err instanceof Error ? err.message : 'Order lookup failed');
+                return null;
+              }
+            }}
+            onNotify={notify}
+          />
         )}
 
         {/* Seller Views */}
@@ -327,6 +340,8 @@ export const App: React.FC = () => {
         {currentUser && activePage === 'api-access' && (
           <ApiAccessView
             apiKey={currentUser.apiKey}
+            products={data.products}
+            discountPercent={currentUser.discountPercent ?? 0}
             onRotateKey={async () => {
               try {
                 await portalApi.rotateApiKey();
@@ -359,6 +374,8 @@ export const App: React.FC = () => {
           <SubSellersView
             subSellers={data.accounts}
             parentBalance={currentUser.balanceUsd}
+            parentPermissions={currentUser.permissions}
+            parentDiscountPercent={currentUser.discountPercent ?? 0}
             onCreateAccount={async (payload) => {
               try {
                 await portalApi.createAccount(payload);
@@ -416,6 +433,18 @@ export const App: React.FC = () => {
                 keys={data.keys}
                 deposits={data.deposits}
                 activities={data.activities}
+                productsCount={data.products.length}
+                financeSummary={data.financeSummary}
+                supplier={data.supplier}
+                onSyncSupplier={async () => {
+                  try {
+                    const res = await portalApi.syncSupplierCatalog();
+                    await refreshPortal();
+                    notify('success', `Synced ${res.syncedCount} products (${res.variantCount} durations)`);
+                  } catch (err) {
+                    notify('error', err instanceof Error ? err.message : 'Supplier sync failed');
+                  }
+                }}
                 onNavigate={setActivePage}
               />
             )}
@@ -423,6 +452,7 @@ export const App: React.FC = () => {
             {activePage === 'admin-accounts' && (
               <AdminAccountsView
                 accounts={data.accounts}
+                products={data.products}
                 isRootOwner={currentUser.role === 'owner'}
                 onCreateAccount={async (payload) => {
                   try {
@@ -446,11 +476,11 @@ export const App: React.FC = () => {
                     return false;
                   }
                 }}
-                onUpdatePermissions={async (username, permissions) => {
+                onUpdateAccess={async (username, permissions, discountPercent, allowedProducts) => {
                   try {
-                    await portalApi.updateAccountPermissions(username, permissions);
+                    await portalApi.updateAccountPermissions(username, permissions, discountPercent, allowedProducts);
                     await refreshPortal();
-                    notify('success', 'Permissions saved');
+                    notify('success', 'Access & pricing saved');
                   } catch (err) {
                     notify('error', err instanceof Error ? err.message : 'Failed');
                   }
@@ -470,6 +500,26 @@ export const App: React.FC = () => {
             {activePage === 'admin-catalog' && (
               <AdminCatalogView
                 products={data.products}
+                supplier={data.supplier}
+                isRootOwner={currentUser.role === 'owner'}
+                onSyncSupplier={async () => {
+                  try {
+                    const res = await portalApi.syncSupplierCatalog();
+                    await refreshPortal();
+                    notify('success', `Synced ${res.syncedCount} products (${res.variantCount} durations)`);
+                  } catch (err) {
+                    notify('error', err instanceof Error ? err.message : 'Supplier sync failed');
+                  }
+                }}
+                onApplyMarkup={async (markupPercent) => {
+                  try {
+                    const res = await portalApi.applyCatalogMarkup(markupPercent);
+                    await refreshPortal();
+                    notify('success', `Applied +${markupPercent}% across ${res.variantCount} durations`);
+                  } catch (err) {
+                    notify('error', err instanceof Error ? err.message : 'Markup update failed');
+                  }
+                }}
                 onSaveProduct={async (product) => {
                   try {
                     await portalApi.saveCatalogProduct(product);
@@ -525,11 +575,22 @@ export const App: React.FC = () => {
             {activePage === 'admin-settings' && (
               <AdminSettingsView
                 system={data.system}
+                supplier={data.supplier}
+                isRootOwner={currentUser.role === 'owner'}
                 onSaveSystem={async (next) => {
                   try {
                     await portalApi.saveSystemConfig(next);
                     await refreshPortal();
-                    notify('success', 'Settings saved');
+                    notify('success', 'Gateway settings saved');
+                  } catch (err) {
+                    notify('error', err instanceof Error ? err.message : 'Failed');
+                  }
+                }}
+                onSaveSupplier={async (next) => {
+                  try {
+                    await portalApi.saveSupplierConfig(next);
+                    await refreshPortal();
+                    notify('success', 'Supplier configuration updated');
                   } catch (err) {
                     notify('error', err instanceof Error ? err.message : 'Failed');
                   }

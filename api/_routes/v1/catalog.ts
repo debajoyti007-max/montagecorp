@@ -1,0 +1,80 @@
+import { roundMoney } from '../../_lib/portalConfig.js';
+import {
+  errorResponse,
+  extractBearerToken,
+  jsonResponse,
+  loadProducts,
+  resolveApiKeyAccount
+} from '../../_lib/supabase.js';
+
+export async function GET(request: Request): Promise<Response> {
+  try {
+    const token = extractBearerToken(request);
+    if (!token) {
+      return errorResponse('Missing Authorization: Bearer <API_KEY> header.', 401);
+    }
+
+    const actor = await resolveApiKeyAccount(token);
+    if (!actor) {
+      return errorResponse('Invalid or revoked Bearer API key.', 401);
+    }
+
+    if (actor.role !== 'owner' && !actor.permissions.apiAccess) {
+      return errorResponse('Forbidden: API access is disabled on this account.', 403);
+    }
+
+    const products = await loadProducts();
+    const active = products.filter(
+      (p) =>
+        p.status === 'ACTIVE' &&
+        (actor.role === 'owner' || actor.allowedProducts.length === 0 || actor.allowedProducts.includes(p.id))
+    );
+
+    const catalog: {
+      duration_id: number;
+      product_id: string;
+      name: string;
+      platform: string;
+      duration: string;
+      list_price_usd: number;
+      price_usd: number;
+      discount_percent: number;
+      stock: number;
+      is_custom: boolean;
+    }[] = [];
+
+    for (const p of active) {
+      p.variants.forEach((v, idx) => {
+        const listPrice = roundMoney(v.priceUsd);
+        const effPrice =
+          actor.role === 'owner'
+            ? listPrice
+            : roundMoney(listPrice * ((100 - actor.discountPercent) / 100));
+        catalog.push({
+          duration_id: v.durationId ?? idx,
+          product_id: p.id,
+          name: p.name,
+          platform: p.platform,
+          duration: v.slot,
+          list_price_usd: listPrice,
+          price_usd: effPrice,
+          discount_percent: actor.discountPercent,
+          stock: v.stock ?? 0,
+          is_custom: Boolean(v.isCustom)
+        });
+      });
+    }
+
+    return jsonResponse({
+      success: true,
+      account: actor.username,
+      role: actor.role,
+      balance_usd: actor.balanceUsd,
+      discount_percent: actor.discountPercent,
+      catalog
+    });
+  } catch (err) {
+    console.error('GET /api/v1/catalog error:', err);
+    return errorResponse(err instanceof Error ? err.message : 'Failed to load catalog.', 500);
+  }
+}

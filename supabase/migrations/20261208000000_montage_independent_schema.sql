@@ -11,9 +11,11 @@ CREATE TABLE IF NOT EXISTS public.montage_accounts (
     balance_usd   NUMERIC(12, 2) NOT NULL DEFAULT 0 CHECK (balance_usd >= 0),
     uplink        TEXT NOT NULL DEFAULT 'system',
     status        TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'BANNED')),
-    permissions   JSONB NOT NULL DEFAULT '{}'::jsonb,
-    api_key_hash  TEXT NOT NULL DEFAULT '',
-    api_key_enc   TEXT NOT NULL DEFAULT '',
+    permissions      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    discount_percent NUMERIC(5, 2) NOT NULL DEFAULT 0 CHECK (discount_percent >= 0 AND discount_percent <= 90),
+    allowed_products JSONB NOT NULL DEFAULT '[]'::jsonb,
+    api_key_hash     TEXT NOT NULL DEFAULT '',
+    api_key_enc      TEXT NOT NULL DEFAULT '',
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -39,20 +41,26 @@ CREATE INDEX IF NOT EXISTS idx_montage_sessions_expires_at
 
 -- 3. Products Catalog
 CREATE TABLE IF NOT EXISTS public.montage_products (
-    id           TEXT PRIMARY KEY,
-    name         TEXT NOT NULL,
-    platform     TEXT NOT NULL DEFAULT 'Cross-Platform',
-    version      TEXT NOT NULL DEFAULT '1.0.0',
-    download_url TEXT NOT NULL DEFAULT '',
-    status       TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'MAINTENANCE', 'INACTIVE')),
-    variants     JSONB NOT NULL DEFAULT '[]'::jsonb,
-    sort_order   INT NOT NULL DEFAULT 0,
-    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+    id                  TEXT PRIMARY KEY,
+    name                TEXT NOT NULL,
+    platform            TEXT NOT NULL DEFAULT 'Cross-Platform',
+    version             TEXT NOT NULL DEFAULT '1.0.0',
+    download_url        TEXT NOT NULL DEFAULT '',
+    status              TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'MAINTENANCE', 'INACTIVE')),
+    variants            JSONB NOT NULL DEFAULT '[]'::jsonb,
+    sort_order          INT NOT NULL DEFAULT 0,
+    supplier_product_id INT,
+    source              TEXT NOT NULL DEFAULT 'supplier' CHECK (source IN ('supplier', 'manual')),
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_montage_products_name_lower
     ON public.montage_products (LOWER(name));
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_montage_products_supplier_id
+    ON public.montage_products (supplier_product_id)
+    WHERE supplier_product_id IS NOT NULL;
 
 -- 4. License Keys
 CREATE TABLE IF NOT EXISTS public.montage_licenses (
@@ -66,12 +74,17 @@ CREATE TABLE IF NOT EXISTS public.montage_licenses (
     devices_used     INT NOT NULL DEFAULT 0 CHECK (devices_used >= 0),
     devices_max      INT NOT NULL DEFAULT 1 CHECK (devices_max >= 1),
     device_hwid      TEXT NOT NULL DEFAULT '',
-    status           TEXT NOT NULL DEFAULT 'WAITING' CHECK (status IN ('WAITING', 'ACTIVE', 'PAUSED', 'EXPIRED', 'BANNED')),
-    is_paused        BOOLEAN NOT NULL DEFAULT false,
-    paused_at        TIMESTAMPTZ NULL,
-    expires_at       TIMESTAMPTZ NULL,
-    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+    status               TEXT NOT NULL DEFAULT 'WAITING' CHECK (status IN ('WAITING', 'ACTIVE', 'PAUSED', 'EXPIRED', 'BANNED')),
+    is_paused            BOOLEAN NOT NULL DEFAULT false,
+    paused_at            TIMESTAMPTZ NULL,
+    expires_at           TIMESTAMPTZ NULL,
+    supplier_duration_id INT,
+    supplier_cost_usd    NUMERIC(10, 2) NOT NULL DEFAULT 0,
+    client_price_usd     NUMERIC(10, 2) NOT NULL DEFAULT 0,
+    profit_usd           NUMERIC(10, 2) NOT NULL DEFAULT 0,
+    upstream_ref         TEXT NOT NULL DEFAULT '',
+    created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at           TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE INDEX IF NOT EXISTS idx_montage_licenses_creator_lower
@@ -103,12 +116,14 @@ CREATE TABLE IF NOT EXISTS public.montage_buyer_orders (
     plan_days    NUMERIC(8, 2) NOT NULL DEFAULT 1,
     amount_usd   NUMERIC(10, 2) NOT NULL CHECK (amount_usd >= 0),
     amount_inr   NUMERIC(12, 2) NOT NULL CHECK (amount_inr >= 0),
-    method       TEXT NOT NULL,
-    payment_ref  TEXT UNIQUE NOT NULL,
-    status       TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'COMPLETED', 'REJECTED')),
-    license_key  TEXT NOT NULL DEFAULT 'PENDING_REVIEW',
-    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+    method            TEXT NOT NULL,
+    payment_ref       TEXT UNIQUE NOT NULL,
+    status            TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'COMPLETED', 'REJECTED')),
+    license_key       TEXT NOT NULL DEFAULT 'PENDING_REVIEW',
+    duration_id       INT NOT NULL DEFAULT 0,
+    supplier_cost_usd NUMERIC(10, 2) NOT NULL DEFAULT 0,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at        TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 -- 7. Audit Activities
@@ -174,7 +189,7 @@ ALTER TABLE public.montage_config ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.montage_idempotency ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.montage_hwid_resets ENABLE ROW LEVEL SECURITY;
 
--- Seed default Montage configuration & independent starter products
+-- Seed default Montage configuration (catalog is synced cleanly from upstream supplier API)
 INSERT INTO public.montage_config (key, value)
 VALUES (
     'system_settings',
@@ -189,52 +204,6 @@ VALUES (
     )
 )
 ON CONFLICT (key) DO NOTHING;
-
-INSERT INTO public.montage_products (id, name, platform, version, download_url, status, variants, sort_order)
-VALUES
-    (
-        'montage-ios',
-        'Montage Studio iOS',
-        'iOS',
-        '1.0.0',
-        '',
-        'ACTIVE',
-        '[
-            {"id":"var-0-1-day","slot":"1 Day","label":"1 Day — $2.00","days":1,"priceUsd":2},
-            {"id":"var-1-7-days","slot":"7 Days","label":"7 Days — $4.00","days":7,"priceUsd":4},
-            {"id":"var-2-31-days","slot":"31 Days","label":"31 Days — $10.00","days":31,"priceUsd":10}
-        ]'::jsonb,
-        1
-    ),
-    (
-        'montage-android',
-        'Montage Studio Android',
-        'Android',
-        '1.0.0',
-        '',
-        'ACTIVE',
-        '[
-            {"id":"var-0-1-day","slot":"1 Day","label":"1 Day — $2.00","days":1,"priceUsd":2},
-            {"id":"var-1-7-days","slot":"7 Days","label":"7 Days — $4.00","days":7,"priceUsd":4},
-            {"id":"var-2-31-days","slot":"31 Days","label":"31 Days — $10.00","days":31,"priceUsd":10}
-        ]'::jsonb,
-        2
-    ),
-    (
-        'montage-desktop',
-        'Montage Core Desktop',
-        'Desktop',
-        '1.0.0',
-        '',
-        'ACTIVE',
-        '[
-            {"id":"var-0-1-day","slot":"1 Day","label":"1 Day — $2.00","days":1,"priceUsd":2},
-            {"id":"var-1-7-days","slot":"7 Days","label":"7 Days — $4.00","days":7,"priceUsd":4},
-            {"id":"var-2-31-days","slot":"31 Days","label":"31 Days — $10.00","days":31,"priceUsd":10}
-        ]'::jsonb,
-        3
-    )
-ON CONFLICT (id) DO NOTHING;
 
 -- RPC 1: Login with bcrypt verification + session token issuance
 CREATE OR REPLACE FUNCTION public.rpc_montage_login(
@@ -288,21 +257,25 @@ BEGIN
             'balanceUsd', v_acc.balance_usd,
             'uplink', v_acc.uplink,
             'status', v_acc.status,
-            'permissions', v_acc.permissions
+            'permissions', v_acc.permissions,
+            'discountPercent', COALESCE(v_acc.discount_percent, 0),
+            'allowedProducts', COALESCE(v_acc.allowed_products, '[]'::jsonb)
         )
     );
 END;
 $$;
 
--- RPC 2: Create account (with atomic parent balance transfer if non-owner sets initialBalance)
+-- RPC 2: Create account (with atomic parent balance transfer + discount clamping)
 CREATE OR REPLACE FUNCTION public.rpc_montage_create_account(
-    p_actor_username  TEXT,
-    p_username        TEXT,
-    p_password        TEXT,
-    p_email           TEXT DEFAULT '',
-    p_role            TEXT DEFAULT 'reseller',
-    p_initial_balance NUMERIC DEFAULT 0,
-    p_permissions     JSONB DEFAULT '{}'::jsonb
+    p_actor_username   TEXT,
+    p_username         TEXT,
+    p_password         TEXT,
+    p_email            TEXT DEFAULT '',
+    p_role             TEXT DEFAULT 'reseller',
+    p_initial_balance  NUMERIC DEFAULT 0,
+    p_permissions      JSONB DEFAULT '{}'::jsonb,
+    p_discount_percent NUMERIC DEFAULT 0,
+    p_allowed_products JSONB DEFAULT '[]'::jsonb
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -314,6 +287,7 @@ DECLARE
     v_clean_user TEXT := LOWER(TRIM(COALESCE(p_username, '')));
     v_clean_pass TEXT := COALESCE(p_password, '');
     v_bal NUMERIC := GREATEST(0, ROUND(COALESCE(p_initial_balance, 0)::NUMERIC, 2));
+    v_disc NUMERIC := LEAST(90, GREATEST(0, ROUND(COALESCE(p_discount_percent, 0)::NUMERIC, 2)));
     v_role TEXT := CASE WHEN LOWER(COALESCE(p_role, 'reseller')) = 'admin' THEN 'admin' ELSE 'reseller' END;
     v_new_id UUID;
 BEGIN
@@ -331,6 +305,7 @@ BEGIN
 
     IF p_actor_username IS NULL OR TRIM(p_actor_username) = '' THEN
         v_role := 'owner';
+        v_disc := 0;
         IF EXISTS (SELECT 1 FROM public.montage_accounts WHERE role = 'owner') THEN
             RETURN jsonb_build_object('success', false, 'error', 'Root Owner already exists.');
         END IF;
@@ -346,6 +321,9 @@ BEGIN
         IF v_role = 'admin' AND v_actor.role != 'owner' THEN
             RETURN jsonb_build_object('success', false, 'error', 'Only Owners can create Admin accounts.');
         END IF;
+        IF v_actor.role NOT IN ('owner', 'admin') THEN
+            v_disc := LEAST(v_disc, COALESCE(v_actor.discount_percent, 0));
+        END IF;
         IF v_actor.role != 'owner' AND v_bal > 0 THEN
             IF v_actor.balance_usd < v_bal THEN
                 RETURN jsonb_build_object('success', false, 'error', 'Insufficient wallet balance to fund initial credit.');
@@ -357,7 +335,7 @@ BEGIN
     END IF;
 
     INSERT INTO public.montage_accounts (
-        username, password_hash, email, role, balance_usd, uplink, status, permissions
+        username, password_hash, email, role, balance_usd, uplink, status, permissions, discount_percent, allowed_products
     ) VALUES (
         v_clean_user,
         extensions.crypt(v_clean_pass, extensions.gen_salt('bf', 10)),
@@ -366,7 +344,9 @@ BEGIN
         v_bal,
         COALESCE(v_actor.username, 'system'),
         'ACTIVE',
-        COALESCE(p_permissions, '{}'::jsonb)
+        COALESCE(p_permissions, '{}'::jsonb),
+        v_disc,
+        COALESCE(p_allowed_products, '[]'::jsonb)
     )
     RETURNING id INTO v_new_id;
 
@@ -374,7 +354,7 @@ BEGIN
     VALUES (
         'Account Created',
         'ACCOUNT',
-        'Created ' || v_role || ' @' || v_clean_user || ' ($' || v_bal || ')',
+        'Created ' || v_role || ' @' || v_clean_user || ' ($' || v_bal || ', ' || v_disc || '% disc)',
         COALESCE(v_actor.username, v_clean_user),
         'SUCCESS'
     );
@@ -542,6 +522,298 @@ BEGIN
 END;
 $$;
 
+-- RPC 4b: Two-Phase Saga RPCs (Reserve -> Upstream Purchase -> Finalize OR Auto-Refund)
+CREATE OR REPLACE FUNCTION public.rpc_montage_reserve_mint(
+    p_actor_username         TEXT,
+    p_product_id             TEXT,
+    p_unit_price_usd         NUMERIC,
+    p_supplier_unit_cost_usd NUMERIC,
+    p_quantity               INT,
+    p_devices_max            INT DEFAULT 1,
+    p_idem_key               TEXT DEFAULT ''
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+    v_actor public.montage_accounts%ROWTYPE;
+    v_existing_idem RECORD;
+    v_qty INT := GREATEST(1, COALESCE(p_quantity, 1));
+    v_dev INT := GREATEST(1, COALESCE(p_devices_max, 1));
+    v_clean_idem TEXT := TRIM(COALESCE(p_idem_key, ''));
+    v_scoped_idem TEXT;
+    v_disc NUMERIC := 0;
+    v_eff_unit_price NUMERIC;
+    v_total_cost NUMERIC;
+    v_supplier_total NUMERIC;
+    v_new_bal NUMERIC;
+    v_order_ref TEXT;
+BEGIN
+    IF current_user NOT IN ('postgres', 'service_role', 'supabase_admin')
+       AND COALESCE(current_setting('request.jwt.claim.role', true), '') != 'service_role' THEN
+        RETURN jsonb_build_object('success', false, 'error', 'Forbidden: service_role required.');
+    END IF;
+
+    SELECT * INTO v_actor
+    FROM public.montage_accounts
+    WHERE LOWER(username) = LOWER(TRIM(COALESCE(p_actor_username, '')))
+    FOR UPDATE;
+
+    IF NOT FOUND OR v_actor.status = 'BANNED' THEN
+        RETURN jsonb_build_object('success', false, 'error', 'Account unavailable or banned.');
+    END IF;
+
+    IF v_actor.role = 'reseller' AND COALESCE((v_actor.permissions->>'generateKeys')::boolean, true) = false THEN
+        RETURN jsonb_build_object('success', false, 'error', 'Key generation permission is disabled on your account.');
+    END IF;
+
+    IF v_actor.role != 'owner' AND jsonb_array_length(COALESCE(v_actor.allowed_products, '[]'::jsonb)) > 0 THEN
+        IF NOT (v_actor.allowed_products @> to_jsonb(p_product_id)) THEN
+            RETURN jsonb_build_object('success', false, 'error', 'This product is not unlocked for your reseller account.');
+        END IF;
+    END IF;
+
+    IF v_clean_idem != '' THEN
+        v_scoped_idem := LOWER(v_actor.username) || ':' || v_clean_idem;
+        SELECT * INTO v_existing_idem
+        FROM public.montage_idempotency
+        WHERE idem_key = v_scoped_idem
+          AND created_at > now() - INTERVAL '24 hours';
+        IF FOUND THEN
+            IF COALESCE(v_existing_idem.response_json->>'status', '') = 'IN_PROGRESS' THEN
+                IF v_existing_idem.created_at > now() - INTERVAL '2 minutes' THEN
+                    RETURN jsonb_build_object('success', false, 'inProgress', true, 'error', 'Order with this idempotency key is already in progress.');
+                END IF;
+            ELSIF COALESCE((v_existing_idem.response_json->>'success')::boolean, false) = true THEN
+                RETURN v_existing_idem.response_json || jsonb_build_object('idempotent', true);
+            END IF;
+        END IF;
+    END IF;
+
+    v_disc := LEAST(90, GREATEST(0, COALESCE(v_actor.discount_percent, 0)));
+    v_eff_unit_price := ROUND((GREATEST(0, COALESCE(p_unit_price_usd, 0)) * (100 - v_disc) / 100.0)::NUMERIC, 2);
+    v_total_cost := CASE
+        WHEN v_actor.role = 'owner' THEN 0
+        ELSE ROUND((v_eff_unit_price * v_dev * v_qty)::NUMERIC, 2)
+    END;
+    v_supplier_total := ROUND((GREATEST(0, COALESCE(p_supplier_unit_cost_usd, 0)) * v_qty)::NUMERIC, 2);
+
+    IF v_actor.role != 'owner' AND v_actor.balance_usd < v_total_cost THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'Insufficient balance: need $' || v_total_cost || ', have $' || v_actor.balance_usd || '.'
+        );
+    END IF;
+
+    IF v_actor.role != 'owner' AND v_total_cost > 0 THEN
+        UPDATE public.montage_accounts
+        SET balance_usd = ROUND((balance_usd - v_total_cost)::NUMERIC, 2), updated_at = now()
+        WHERE id = v_actor.id
+        RETURNING balance_usd INTO v_new_bal;
+    ELSE
+        v_new_bal := v_actor.balance_usd;
+    END IF;
+
+    v_order_ref := 'ORD-' || UPPER(encode(extensions.gen_random_bytes(6), 'hex'));
+
+    IF v_clean_idem != '' THEN
+        INSERT INTO public.montage_idempotency (idem_key, actor_username, response_json, created_at)
+        VALUES (
+            v_scoped_idem,
+            v_actor.username,
+            jsonb_build_object('status', 'IN_PROGRESS', 'orderRef', v_order_ref),
+            now()
+        )
+        ON CONFLICT (idem_key) DO UPDATE SET response_json = EXCLUDED.response_json, created_at = now();
+    END IF;
+
+    RETURN jsonb_build_object(
+        'success', true,
+        'idempotent', false,
+        'reserved', true,
+        'orderRef', v_order_ref,
+        'totalCostUsd', v_total_cost,
+        'supplierCostUsd', v_supplier_total,
+        'effectiveUnitPriceUsd', v_eff_unit_price,
+        'discountPercent', v_disc,
+        'remainingBalanceUsd', v_new_bal
+    );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.rpc_montage_finalize_mint(
+    p_actor_username       TEXT,
+    p_order_ref            TEXT,
+    p_product_id           TEXT,
+    p_product_name         TEXT,
+    p_plan_duration        TEXT,
+    p_plan_days            NUMERIC,
+    p_devices_max          INT,
+    p_keys                 TEXT[],
+    p_supplier_duration_id INT,
+    p_supplier_cost_usd    NUMERIC,
+    p_client_price_usd     NUMERIC,
+    p_idem_key             TEXT DEFAULT ''
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+    v_actor public.montage_accounts%ROWTYPE;
+    v_key_count INT := COALESCE(array_length(p_keys, 1), 0);
+    v_per_client NUMERIC;
+    v_per_sup NUMERIC;
+    v_per_profit NUMERIC;
+    v_total_profit NUMERIC;
+    v_k TEXT;
+    v_clean_idem TEXT := TRIM(COALESCE(p_idem_key, ''));
+    v_payload JSONB;
+BEGIN
+    IF current_user NOT IN ('postgres', 'service_role', 'supabase_admin')
+       AND COALESCE(current_setting('request.jwt.claim.role', true), '') != 'service_role' THEN
+        RETURN jsonb_build_object('success', false, 'error', 'Forbidden: service_role required.');
+    END IF;
+
+    IF v_key_count < 1 THEN
+        RETURN jsonb_build_object('success', false, 'error', 'No keys returned to finalize.');
+    END IF;
+
+    SELECT * INTO v_actor
+    FROM public.montage_accounts
+    WHERE LOWER(username) = LOWER(TRIM(COALESCE(p_actor_username, '')))
+    LIMIT 1;
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('success', false, 'error', 'Actor account not found.');
+    END IF;
+
+    v_per_client := ROUND((GREATEST(0, COALESCE(p_client_price_usd, 0)) / v_key_count)::NUMERIC, 2);
+    v_per_sup := ROUND((GREATEST(0, COALESCE(p_supplier_cost_usd, 0)) / v_key_count)::NUMERIC, 2);
+    v_per_profit := ROUND((v_per_client - v_per_sup)::NUMERIC, 2);
+    v_total_profit := ROUND((GREATEST(0, COALESCE(p_client_price_usd, 0)) - GREATEST(0, COALESCE(p_supplier_cost_usd, 0)))::NUMERIC, 2);
+
+    FOREACH v_k IN ARRAY p_keys LOOP
+        INSERT INTO public.montage_licenses (
+            license_key, product_id, product_name, plan_duration, plan_days,
+            creator_username, devices_used, devices_max, device_hwid, status, is_paused,
+            supplier_duration_id, supplier_cost_usd, client_price_usd, profit_usd, upstream_ref
+        ) VALUES (
+            v_k, p_product_id, p_product_name, p_plan_duration, GREATEST(0.01, COALESCE(p_plan_days, 1)),
+            v_actor.username, 0, GREATEST(1, COALESCE(p_devices_max, 1)), '', 'WAITING', false,
+            p_supplier_duration_id, v_per_sup, v_per_client, v_per_profit, COALESCE(p_order_ref, '')
+        )
+        ON CONFLICT (license_key) DO NOTHING;
+    END LOOP;
+
+    INSERT INTO public.montage_activities (title, event_type, product_name, details, actor_username, status)
+    VALUES (
+        'Keys Minted (' || v_key_count || 'x)',
+        'KEY_GENERATION',
+        p_product_name,
+        COALESCE(p_order_ref, '') || ' · ' || p_plan_duration || ' · $' || COALESCE(p_client_price_usd, 0),
+        v_actor.username,
+        'SUCCESS'
+    );
+
+    v_payload := jsonb_build_object(
+        'success', true,
+        'idempotent', false,
+        'orderRef', COALESCE(p_order_ref, ''),
+        'keys', to_jsonb(p_keys),
+        'totalCostUsd', COALESCE(p_client_price_usd, 0),
+        'supplierCostUsd', COALESCE(p_supplier_cost_usd, 0),
+        'profitUsd', v_total_profit,
+        'remainingBalanceUsd', v_actor.balance_usd,
+        'product', p_product_name,
+        'plan', p_plan_duration
+    );
+
+    IF v_clean_idem != '' THEN
+        INSERT INTO public.montage_idempotency (idem_key, actor_username, response_json, created_at)
+        VALUES (LOWER(v_actor.username) || ':' || v_clean_idem, v_actor.username, v_payload, now())
+        ON CONFLICT (idem_key) DO UPDATE SET response_json = EXCLUDED.response_json, created_at = now();
+    END IF;
+
+    RETURN v_payload;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.rpc_montage_refund_mint(
+    p_actor_username TEXT,
+    p_refund_usd     NUMERIC,
+    p_order_ref      TEXT,
+    p_reason         TEXT,
+    p_idem_key       TEXT DEFAULT ''
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+    v_actor public.montage_accounts%ROWTYPE;
+    v_refund NUMERIC := GREATEST(0, ROUND(COALESCE(p_refund_usd, 0)::NUMERIC, 2));
+    v_new_bal NUMERIC;
+    v_refund_key TEXT;
+    v_clean_idem TEXT := TRIM(COALESCE(p_idem_key, ''));
+BEGIN
+    IF current_user NOT IN ('postgres', 'service_role', 'supabase_admin')
+       AND COALESCE(current_setting('request.jwt.claim.role', true), '') != 'service_role' THEN
+        RETURN jsonb_build_object('success', false, 'error', 'Forbidden: service_role required.');
+    END IF;
+
+    SELECT * INTO v_actor
+    FROM public.montage_accounts
+    WHERE LOWER(username) = LOWER(TRIM(COALESCE(p_actor_username, '')))
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('success', false, 'error', 'Actor account not found.');
+    END IF;
+
+    v_refund_key := 'refund:' || LOWER(v_actor.username) || ':' || COALESCE(p_order_ref, '');
+    IF EXISTS (SELECT 1 FROM public.montage_idempotency WHERE idem_key = v_refund_key) THEN
+        RETURN jsonb_build_object('success', true, 'alreadyRefunded', true, 'balanceUsd', v_actor.balance_usd);
+    END IF;
+
+    IF v_refund > 0 THEN
+        UPDATE public.montage_accounts
+        SET balance_usd = ROUND((balance_usd + v_refund)::NUMERIC, 2), updated_at = now()
+        WHERE id = v_actor.id
+        RETURNING balance_usd INTO v_new_bal;
+    ELSE
+        v_new_bal := v_actor.balance_usd;
+    END IF;
+
+    INSERT INTO public.montage_idempotency (idem_key, actor_username, response_json, created_at)
+    VALUES (
+        v_refund_key,
+        v_actor.username,
+        jsonb_build_object('refunded', true, 'amountUsd', v_refund, 'orderRef', p_order_ref),
+        now()
+    );
+
+    IF v_clean_idem != '' THEN
+        DELETE FROM public.montage_idempotency
+        WHERE idem_key = LOWER(v_actor.username) || ':' || v_clean_idem
+          AND COALESCE(response_json->>'status', '') = 'IN_PROGRESS';
+    END IF;
+
+    INSERT INTO public.montage_activities (title, event_type, details, actor_username, status)
+    VALUES (
+        'Balance Refunded',
+        'MINT_REFUND',
+        COALESCE(p_order_ref, '') || ' · $' || v_refund || ' · ' || LEFT(COALESCE(p_reason, 'Upstream failure'), 160),
+        v_actor.username,
+        'REFUNDED'
+    );
+
+    RETURN jsonb_build_object('success', true, 'refundedUsd', v_refund, 'balanceUsd', v_new_bal);
+END;
+$$;
+
 -- RPC 5: Atomic balance adjustment (add or set)
 CREATE OR REPLACE FUNCTION public.rpc_montage_adjust_balance(
     p_actor_username  TEXT,
@@ -687,10 +959,11 @@ $$;
 
 -- RPC 7: Atomic buyer storefront order approval + key issuance using immutable plan_days
 CREATE OR REPLACE FUNCTION public.rpc_montage_review_buyer_order(
-    p_actor_username TEXT,
-    p_order_id       TEXT,
-    p_decision       TEXT,
-    p_license_key    TEXT DEFAULT ''
+    p_actor_username    TEXT,
+    p_order_id          TEXT,
+    p_decision          TEXT,
+    p_license_key       TEXT DEFAULT '',
+    p_supplier_cost_usd NUMERIC DEFAULT 0
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -700,7 +973,14 @@ AS $$
 DECLARE
     v_ord public.montage_buyer_orders%ROWTYPE;
     v_dec TEXT := UPPER(TRIM(COALESCE(p_decision, '')));
+    v_sup_cost NUMERIC := GREATEST(0, ROUND(COALESCE(p_supplier_cost_usd, 0)::NUMERIC, 2));
+    v_profit NUMERIC;
 BEGIN
+    IF current_user NOT IN ('postgres', 'service_role', 'supabase_admin')
+       AND COALESCE(current_setting('request.jwt.claim.role', true), '') != 'service_role' THEN
+        RETURN jsonb_build_object('success', false, 'error', 'Forbidden: service_role required.');
+    END IF;
+
     IF v_dec NOT IN ('COMPLETED', 'REJECTED') THEN
         RETURN jsonb_build_object('success', false, 'error', 'Invalid decision.');
     END IF;
@@ -714,18 +994,23 @@ BEGIN
     END IF;
 
     IF v_dec = 'COMPLETED' THEN
+        v_profit := ROUND((GREATEST(0, v_ord.amount_usd) - v_sup_cost)::NUMERIC, 2);
         INSERT INTO public.montage_licenses (
             license_key, product_id, product_name, plan_duration, plan_days,
-            creator_username, devices_used, devices_max, device_hwid, status, is_paused
+            creator_username, devices_used, devices_max, device_hwid, status, is_paused,
+            supplier_duration_id, supplier_cost_usd, client_price_usd, profit_usd, upstream_ref
         ) VALUES (
             p_license_key, v_ord.product_id, v_ord.product_name, v_ord.plan_slot, GREATEST(0.01, COALESCE(v_ord.plan_days, 1)),
-            p_actor_username, 0, 1, '', 'WAITING', false
-        );
+            p_actor_username, 0, 1, '', 'WAITING', false,
+            NULLIF(v_ord.duration_id, 0), v_sup_cost, v_ord.amount_usd, v_profit, v_ord.id
+        )
+        ON CONFLICT (license_key) DO NOTHING;
     END IF;
 
     UPDATE public.montage_buyer_orders
     SET status = v_dec,
         license_key = CASE WHEN v_dec = 'COMPLETED' THEN p_license_key ELSE 'REJECTED' END,
+        supplier_cost_usd = CASE WHEN v_dec = 'COMPLETED' THEN v_sup_cost ELSE 0 END,
         updated_at = now()
     WHERE id = v_ord.id;
 
@@ -965,8 +1250,17 @@ $$;
 REVOKE ALL ON FUNCTION public.rpc_montage_login(TEXT, TEXT) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_montage_login(TEXT, TEXT) TO service_role;
 
-REVOKE ALL ON FUNCTION public.rpc_montage_create_account(TEXT, TEXT, TEXT, TEXT, TEXT, NUMERIC, JSONB) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.rpc_montage_create_account(TEXT, TEXT, TEXT, TEXT, TEXT, NUMERIC, JSONB) TO service_role;
+REVOKE ALL ON FUNCTION public.rpc_montage_create_account(TEXT, TEXT, TEXT, TEXT, TEXT, NUMERIC, JSONB, NUMERIC, JSONB) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rpc_montage_create_account(TEXT, TEXT, TEXT, TEXT, TEXT, NUMERIC, JSONB, NUMERIC, JSONB) TO service_role;
+
+REVOKE ALL ON FUNCTION public.rpc_montage_reserve_mint(TEXT, TEXT, NUMERIC, NUMERIC, INT, INT, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rpc_montage_reserve_mint(TEXT, TEXT, NUMERIC, NUMERIC, INT, INT, TEXT) TO service_role;
+
+REVOKE ALL ON FUNCTION public.rpc_montage_finalize_mint(TEXT, TEXT, TEXT, TEXT, TEXT, NUMERIC, INT, TEXT[], INT, NUMERIC, NUMERIC, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rpc_montage_finalize_mint(TEXT, TEXT, TEXT, TEXT, TEXT, NUMERIC, INT, TEXT[], INT, NUMERIC, NUMERIC, TEXT) TO service_role;
+
+REVOKE ALL ON FUNCTION public.rpc_montage_refund_mint(TEXT, NUMERIC, TEXT, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rpc_montage_refund_mint(TEXT, NUMERIC, TEXT, TEXT, TEXT) TO service_role;
 
 REVOKE ALL ON FUNCTION public.rpc_montage_update_password(TEXT, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_montage_update_password(TEXT, TEXT, TEXT) TO service_role;
@@ -980,8 +1274,8 @@ GRANT EXECUTE ON FUNCTION public.rpc_montage_adjust_balance(TEXT, TEXT, NUMERIC,
 REVOKE ALL ON FUNCTION public.rpc_montage_review_deposit(TEXT, UUID, TEXT) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_montage_review_deposit(TEXT, UUID, TEXT) TO service_role;
 
-REVOKE ALL ON FUNCTION public.rpc_montage_review_buyer_order(TEXT, TEXT, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.rpc_montage_review_buyer_order(TEXT, TEXT, TEXT, TEXT) TO service_role;
+REVOKE ALL ON FUNCTION public.rpc_montage_review_buyer_order(TEXT, TEXT, TEXT, TEXT, NUMERIC) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rpc_montage_review_buyer_order(TEXT, TEXT, TEXT, TEXT, NUMERIC) TO service_role;
 
 REVOKE ALL ON FUNCTION public.rpc_montage_verify_license(TEXT, TEXT) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_montage_verify_license(TEXT, TEXT) TO service_role;

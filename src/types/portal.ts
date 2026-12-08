@@ -50,6 +50,10 @@ export interface ProductVariant {
   label: string;
   days: number;
   priceUsd: number;
+  supplierPriceUsd?: number;
+  durationId?: number;
+  stock?: number;
+  isCustom?: boolean;
 }
 
 export interface ProductItem {
@@ -59,6 +63,8 @@ export interface ProductItem {
   version: string;
   downloadUrl: string;
   status: 'ACTIVE' | 'MAINTENANCE' | 'INACTIVE';
+  supplierProductId?: number | null;
+  source?: 'supplier' | 'manual';
   variants: ProductVariant[];
 }
 
@@ -83,6 +89,10 @@ export interface LicenseKeyRecord {
   status: KeyStatus;
   expiresAt: string | null;
   createdAt: string;
+  supplierCostUsd?: number;
+  clientPriceUsd?: number;
+  profitUsd?: number;
+  upstreamRef?: string;
 }
 
 export interface ActivityRecord {
@@ -118,6 +128,8 @@ export interface AccountRecord {
   uplink: string;
   status: 'ACTIVE' | 'BANNED';
   permissions: AccountPermissions;
+  discountPercent?: number;
+  allowedProducts?: string[];
   createdAt?: string;
 }
 
@@ -127,7 +139,9 @@ export interface BuyerOrderRecord {
   key: string;
   productName: string;
   planDuration: string;
+  durationId?: number;
   amountUsd: number;
+  supplierCostUsd?: number;
   amountInr: number;
   method: string;
   status: 'PENDING' | 'COMPLETED' | 'REJECTED';
@@ -155,6 +169,21 @@ export interface SystemConfig {
   maintenanceMode: boolean;
 }
 
+export interface SupplierConfigPublic {
+  apiUrl: string;
+  hasToken: boolean;
+  maskedToken: string;
+  defaultMarkupPercent: number;
+  lastSyncedAt: string;
+}
+
+export interface FinanceSummary {
+  totalRevenueUsd: number;
+  totalSupplierCostUsd: number;
+  netProfitUsd: number;
+  mintedKeysCount: number;
+}
+
 export interface AuthUser {
   id: string;
   username: string;
@@ -164,6 +193,8 @@ export interface AuthUser {
   uplink: string;
   status: string;
   permissions: AccountPermissions;
+  discountPercent?: number;
+  allowedProducts?: string[];
   apiKey: string;
 }
 
@@ -179,5 +210,7 @@ export interface PortalBootstrapPayload {
   buyerOrders: BuyerOrderRecord[];
   shopBot: ShopBotConfig;
   system: SystemConfig;
+  supplier?: SupplierConfigPublic;
+  financeSummary?: FinanceSummary;
   depositTiers: DepositTier[];
 }

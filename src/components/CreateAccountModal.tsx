@@ -1,12 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { gsap, prefersReducedMotion, useEscapeKey } from '../utils/motion.ts';
 import { DEFAULT_SELLER_PERMISSIONS } from '../data/constants.ts';
-import type { AccountPermissions } from '../types/portal.ts';
+import type { AccountPermissions, ProductItem } from '../types/portal.ts';
 import { CloseIcon } from './Icons.tsx';
 
 interface CreateAccountModalProps {
   open: boolean;
   allowAdminRole: boolean;
+  allowDiscount?: boolean;
+  maxDiscountPercent?: number;
+  actorPermissions?: AccountPermissions;
+  products?: ProductItem[];
   onCreate: (payload: {
     username: string;
     email: string;
@@ -14,6 +18,8 @@ interface CreateAccountModalProps {
     role: 'reseller' | 'admin';
     initialBalanceUsd: number;
     permissions: AccountPermissions;
+    discountPercent?: number;
+    allowedProducts?: string[];
   }) => Promise<boolean>;
   onClose: () => void;
 }
@@ -31,9 +37,29 @@ const PERMISSION_LABELS: { key: keyof AccountPermissions; label: string }[] = [
   { key: 'apiAccess', label: 'API Access' }
 ];
 
+function initialPermsForActor(actorPermissions?: AccountPermissions): AccountPermissions {
+  if (!actorPermissions) return { ...DEFAULT_SELLER_PERMISSIONS };
+  return {
+    generateKeys: DEFAULT_SELLER_PERMISSIONS.generateKeys && actorPermissions.generateKeys,
+    keyHistory: DEFAULT_SELLER_PERMISSIONS.keyHistory && actorPermissions.keyHistory,
+    transactions: DEFAULT_SELLER_PERMISSIONS.transactions && actorPermissions.transactions,
+    telegramBot: DEFAULT_SELLER_PERMISSIONS.telegramBot && actorPermissions.telegramBot,
+    addBalance: DEFAULT_SELLER_PERMISSIONS.addBalance && actorPermissions.addBalance,
+    deposits: DEFAULT_SELLER_PERMISSIONS.deposits && actorPermissions.deposits,
+    subResellers: DEFAULT_SELLER_PERMISSIONS.subResellers && actorPermissions.subResellers,
+    deviceReset: DEFAULT_SELLER_PERMISSIONS.deviceReset && actorPermissions.deviceReset,
+    resetKeys: DEFAULT_SELLER_PERMISSIONS.resetKeys && actorPermissions.resetKeys,
+    apiAccess: DEFAULT_SELLER_PERMISSIONS.apiAccess && actorPermissions.apiAccess
+  };
+}
+
 export const CreateAccountModal: React.FC<CreateAccountModalProps> = ({
   open,
   allowAdminRole,
+  allowDiscount = false,
+  maxDiscountPercent = 90,
+  actorPermissions,
+  products = [],
   onCreate,
   onClose
 }) => {
@@ -42,10 +68,18 @@ export const CreateAccountModal: React.FC<CreateAccountModalProps> = ({
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<'reseller' | 'admin'>('reseller');
   const [balance, setBalance] = useState('0');
-  const [permissions, setPermissions] = useState<AccountPermissions>({ ...DEFAULT_SELLER_PERMISSIONS });
+  const [discountPercent, setDiscountPercent] = useState('0');
+  const [allowedProducts, setAllowedProducts] = useState<string[]>([]);
+  const [permissions, setPermissions] = useState<AccountPermissions>(() => initialPermsForActor(actorPermissions));
   const [busy, setBusy] = useState(false);
   const cardRef = useRef<HTMLFormElement | null>(null);
   useEscapeKey(open, onClose);
+
+  useEffect(() => {
+    if (open) {
+      setPermissions(initialPermsForActor(actorPermissions));
+    }
+  }, [open, actorPermissions]);
 
   useEffect(() => {
     if (!open || !cardRef.current || prefersReducedMotion()) return;
@@ -62,33 +96,46 @@ export const CreateAccountModal: React.FC<CreateAccountModalProps> = ({
   if (!open) return null;
 
   const togglePerm = (key: keyof AccountPermissions) => {
+    if (actorPermissions && !actorPermissions[key]) return;
     setPermissions((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const toggleProduct = (id: string) => {
+    setAllowedProducts((prev) => (prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id]));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
     try {
+      const clampedDiscount = Math.min(maxDiscountPercent, Math.max(0, Number(discountPercent) || 0));
       const ok = await onCreate({
         username,
         email,
         password,
         role,
         initialBalanceUsd: Number(balance) || 0,
-        permissions
+        permissions,
+        ...(allowDiscount ? { discountPercent: clampedDiscount, allowedProducts } : {})
       });
       if (ok) {
         setUsername('');
         setEmail('');
         setPassword('');
         setBalance('0');
-        setPermissions({ ...DEFAULT_SELLER_PERMISSIONS });
+        setDiscountPercent('0');
+        setAllowedProducts([]);
+        setPermissions(initialPermsForActor(actorPermissions));
         onClose();
       }
     } finally {
       setBusy(false);
     }
   };
+
+  const visiblePermissions = actorPermissions
+    ? PERMISSION_LABELS.filter((item) => actorPermissions[item.key])
+    : PERMISSION_LABELS;
 
   return (
     <div className="sheet-backdrop" onClick={onClose} role="presentation">
@@ -154,7 +201,7 @@ export const CreateAccountModal: React.FC<CreateAccountModalProps> = ({
           </select>
         </div>
 
-        <div style={{ marginBottom: 14 }}>
+        <div className={allowDiscount ? 'grid-2' : ''} style={{ marginBottom: 14 }}>
           <input
             type="number"
             min="0"
@@ -164,27 +211,54 @@ export const CreateAccountModal: React.FC<CreateAccountModalProps> = ({
             value={balance}
             onChange={(e) => setBalance(e.target.value)}
           />
+          {allowDiscount && (
+            <input
+              type="number"
+              min="0"
+              max={maxDiscountPercent}
+              step="0.5"
+              className="text-input tabular"
+              placeholder={`Reseller Discount % (0-${maxDiscountPercent})`}
+              value={discountPercent}
+              onChange={(e) => setDiscountPercent(e.target.value)}
+            />
+          )}
         </div>
 
         <div className="field-label" style={{ color: 'var(--ink-muted)', marginBottom: 8 }}>
           <span>ACCOUNT PERMISSIONS</span>
         </div>
 
-        <div className="perm-grid">
-          {PERMISSION_LABELS.map((item) => {
+        <div className="perm-grid" style={{ marginBottom: products.length > 0 && allowDiscount ? 14 : 0 }}>
+          {visiblePermissions.map((item) => {
             const checked = permissions[item.key];
             return (
               <label key={item.key} className={`perm-tile ${checked ? 'is-checked' : ''}`}>
-                <input
-                  type="checkbox"
-                  checked={checked}
-                  onChange={() => togglePerm(item.key)}
-                />
+                <input type="checkbox" checked={checked} onChange={() => togglePerm(item.key)} />
                 <span>{item.label}</span>
               </label>
             );
           })}
         </div>
+
+        {allowDiscount && products.length > 0 && (
+          <>
+            <div className="field-label" style={{ color: 'var(--ink-muted)', marginBottom: 6 }}>
+              <span>ALLOWED PRODUCTS ({allowedProducts.length === 0 ? 'All Active' : `${allowedProducts.length} selected`})</span>
+            </div>
+            <div className="perm-grid">
+              {products.map((p) => {
+                const selected = allowedProducts.includes(p.id);
+                return (
+                  <label key={p.id} className={`perm-tile ${selected ? 'is-checked' : ''}`}>
+                    <input type="checkbox" checked={selected} onChange={() => toggleProduct(p.id)} />
+                    <span>{p.name}</span>
+                  </label>
+                );
+              })}
+            </div>
+          </>
+        )}
 
         <div className="modal-actions">
           <button type="button" className="btn-ghost" style={{ height: 38 }} onClick={onClose}>

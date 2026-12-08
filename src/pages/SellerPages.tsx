@@ -125,6 +125,7 @@ export const KeyGeneratorView: React.FC<{
   onGenerate: (payload: {
     productId: string;
     planSlot: string;
+    durationId?: number;
     quantity: number;
     devicesMax: number;
     prefix: string;
@@ -174,19 +175,30 @@ export const KeyGeneratorView: React.FC<{
   }, [mintedKeys]);
 
   const isOwner = user.role === 'owner';
-  const unitPrice = isOwner ? 0 : (selectedVariant?.priceUsd ?? 0);
-  const totalCost = Math.round(unitPrice * devicesMax * quantity * 100) / 100;
+  const discountPct = isOwner ? 0 : Math.min(90, Math.max(0, user.discountPercent ?? 0));
+  const isSupplierBacked =
+    selectedProduct?.source === 'supplier' || selectedVariant?.durationId !== undefined;
+  const effDevicesMax = isSupplierBacked ? 1 : devicesMax;
+  const listUnitPrice = selectedVariant?.priceUsd ?? 0;
+  const effUnitPrice = isOwner ? 0 : Math.round(listUnitPrice * ((100 - discountPct) / 100) * 100) / 100;
+  const totalCost = Math.round(effUnitPrice * effDevicesMax * quantity * 100) / 100;
   const insufficient = !isOwner && totalCost > user.balanceUsd + 1e-9;
+  const outOfStock =
+    isSupplierBacked &&
+    !selectedVariant?.isCustom &&
+    selectedVariant?.stock !== undefined &&
+    selectedVariant.stock < quantity;
 
   const handleSubmit = async () => {
-    if (!selectedProduct || !selectedVariant) return;
+    if (!selectedProduct || !selectedVariant || outOfStock) return;
     setBusy(true);
     try {
       const keys = await onGenerate({
-        productId: selectedProduct.name,
+        productId: selectedProduct.id,
         planSlot: selectedVariant.slot,
+        durationId: selectedVariant.durationId,
         quantity,
-        devicesMax,
+        devicesMax: effDevicesMax,
         prefix
       });
       if (keys) setMintedKeys(keys);
@@ -226,7 +238,17 @@ export const KeyGeneratorView: React.FC<{
         <div className="field-group">
           <div className="field-label"><span>✺</span><span>VALIDITY</span></div>
           <button type="button" className="select-trigger" onClick={() => setPickerOpen('validity')}>
-            <span className="tabular">{selectedVariant?.label ?? 'Select Validity'}</span>
+            <span className="tabular">
+              {selectedVariant
+                ? `${selectedVariant.slot} — $${effUnitPrice.toFixed(2)}${
+                    selectedVariant.isCustom
+                      ? ' (On-Demand)'
+                      : selectedVariant.stock !== undefined
+                        ? ` (${selectedVariant.stock} stock)`
+                        : ''
+                  }`
+                : 'Select Validity'}
+            </span>
             <ChevronDownIcon />
           </button>
         </div>
@@ -239,42 +261,50 @@ export const KeyGeneratorView: React.FC<{
               type="number"
               className="qty-input tabular"
               min={1}
-              max={50}
+              max={20}
               value={quantity}
               onChange={(e) => {
                 const v = Number(e.target.value);
-                if (Number.isFinite(v)) setQuantity(Math.min(50, Math.max(1, Math.floor(v))));
+                if (Number.isFinite(v)) setQuantity(Math.min(20, Math.max(1, Math.floor(v))));
               }}
             />
-            <button type="button" className="qty-btn" onClick={() => setQuantity((q) => Math.min(50, q + 1))} disabled={quantity >= 50}>+</button>
+            <button type="button" className="qty-btn" onClick={() => setQuantity((q) => Math.min(20, q + 1))} disabled={quantity >= 20}>+</button>
           </div>
         </div>
 
-        <div className="grid-2" style={{ marginBottom: 14 }}>
-          <div>
-            <label className="field-label">DEVICES / KEY</label>
-            <input
-              type="number"
-              className="text-input tabular"
-              min={1}
-              max={50}
-              value={devicesMax}
-              onChange={(e) => setDevicesMax(Math.min(50, Math.max(1, Math.floor(Number(e.target.value) || 1))))}
-            />
+        {!isSupplierBacked && (
+          <div className="grid-2" style={{ marginBottom: 14 }}>
+            <div>
+              <label className="field-label">DEVICES / KEY</label>
+              <input
+                type="number"
+                className="text-input tabular"
+                min={1}
+                max={50}
+                value={devicesMax}
+                onChange={(e) => setDevicesMax(Math.min(50, Math.max(1, Math.floor(Number(e.target.value) || 1))))}
+              />
+            </div>
+            <div>
+              <label className="field-label">KEY PREFIX</label>
+              <input
+                type="text"
+                className="text-input mono-code"
+                maxLength={10}
+                value={prefix}
+                onChange={(e) => setPrefix(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
+              />
+            </div>
           </div>
-          <div>
-            <label className="field-label">KEY PREFIX</label>
-            <input
-              type="text"
-              className="text-input mono-code"
-              maxLength={10}
-              value={prefix}
-              onChange={(e) => setPrefix(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
-            />
-          </div>
-        </div>
+        )}
 
         <div className="summary-box">
+          {discountPct > 0 && !isOwner && (
+            <div className="summary-row">
+              <span className="label">Reseller Discount</span>
+              <span className="val cyan tabular">{discountPct}% off (${listUnitPrice.toFixed(2)} -&gt; ${effUnitPrice.toFixed(2)})</span>
+            </div>
+          )}
           <div className="summary-row">
             <span className="label">Total ({quantity}x)</span>
             <span className="val cyan tabular">{isOwner ? '$0.00 (Owner)' : `$${totalCost.toFixed(2)}`}</span>
@@ -292,9 +322,15 @@ export const KeyGeneratorView: React.FC<{
             Add Balance (${totalCost.toFixed(2)})
           </button>
         ) : (
-          <button type="button" className="btn-primary" onClick={handleSubmit} disabled={busy || !selectedProduct}>
+          <button type="button" className="btn-primary" onClick={handleSubmit} disabled={busy || !selectedProduct || outOfStock}>
             <KeyIcon size={15} />
-            <span>{busy ? 'Generating...' : `Generate ${quantity > 1 ? `${quantity} Keys` : 'Key'}`}</span>
+            <span>
+              {outOfStock
+                ? 'Insufficient Supplier Stock'
+                : busy
+                  ? 'Fulfilling Upstream...'
+                  : `Generate ${quantity > 1 ? `${quantity} Keys` : 'Key'}`}
+            </span>
           </button>
         )}
       </div>
@@ -326,7 +362,11 @@ export const KeyGeneratorView: React.FC<{
         open={pickerOpen === 'product'}
         title="Select Product"
         selectedId={selectedProduct?.id ?? ''}
-        options={activeProducts.map((p) => ({ id: p.id, label: p.name }))}
+        options={activeProducts.map((p) => ({
+          id: p.id,
+          label: p.name,
+          meta: `${p.platform} · ${p.variants.length} plan(s)`
+        }))}
         onSelect={setSelectedProductId}
         onClose={() => setPickerOpen('none')}
       />
@@ -335,7 +375,19 @@ export const KeyGeneratorView: React.FC<{
         open={pickerOpen === 'validity'}
         title="Select Validity"
         selectedId={selectedVariant?.id ?? ''}
-        options={(selectedProduct?.variants ?? []).map((v) => ({ id: v.id, label: v.label }))}
+        options={(selectedProduct?.variants ?? []).map((v) => {
+          const eff = isOwner ? 0 : Math.round(v.priceUsd * ((100 - discountPct) / 100) * 100) / 100;
+          const stockInfo = v.isCustom
+            ? 'On-Demand'
+            : v.stock !== undefined
+              ? `${v.stock} in stock`
+              : 'Available';
+          return {
+            id: v.id,
+            label: `${v.slot} — $${eff.toFixed(2)}`,
+            meta: `${stockInfo}${v.durationId !== undefined ? ` · duration_id: ${v.durationId}` : ''}`
+          };
+        })}
         onSelect={setSelectedVariantId}
         onClose={() => setPickerOpen('none')}
       />
@@ -734,14 +786,37 @@ export const TransactionsView: React.FC<{
 /* 6. API Access */
 export const ApiAccessView: React.FC<{
   apiKey: string;
+  products: ProductItem[];
+  discountPercent?: number;
   onRotateKey: () => Promise<void>;
   onNotify: (kind: 'success' | 'error' | 'info', msg: string) => void;
-}> = ({ apiKey, onRotateKey, onNotify }) => {
+}> = ({ apiKey, products, discountPercent = 0, onRotateKey, onNotify }) => {
   const [revealed, setRevealed] = useState(false);
   const [lang, setLang] = useState<'curl' | 'js' | 'py'>('curl');
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://montagecorp.vercel.app';
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://montage-corporation.vercel.app';
   const endpoint = `${origin}/api/v1/generate_key`;
+  const catalogEndpoint = `${origin}/api/v1/catalog`;
   const masked = apiKey ? `${apiKey.slice(0, 8)}••••••••${apiKey.slice(-4)}` : 'Not Generated';
+
+  const activeCatalogRows = useMemo(() => {
+    const rows: { durationId: number; productName: string; slot: string; priceUsd: number; stock: number; isCustom: boolean }[] = [];
+    for (const p of products.filter((item) => item.status === 'ACTIVE')) {
+      p.variants.forEach((v, idx) => {
+        const eff = Math.round(v.priceUsd * ((100 - discountPercent) / 100) * 100) / 100;
+        rows.push({
+          durationId: v.durationId ?? idx,
+          productName: p.name,
+          slot: v.slot,
+          priceUsd: eff,
+          stock: v.stock ?? 0,
+          isCustom: Boolean(v.isCustom)
+        });
+      });
+    }
+    return rows;
+  }, [products, discountPercent]);
+
+  const sampleDur = activeCatalogRows.find((r) => r.isCustom || r.stock > 0)?.durationId ?? activeCatalogRows[0]?.durationId ?? 0;
 
   const copyText = async (val: string, label: string) => {
     try {
@@ -753,24 +828,9 @@ export const ApiAccessView: React.FC<{
   };
 
   const snippets = {
-    curl: `curl -s -X POST "${endpoint}" \\
-  -H "Authorization: Bearer ${revealed ? apiKey : '<API_KEY>'}" \\
-  -H "Content-Type: application/json" \\
-  -d '{"duration_id": 0, "quantity": 1, "idempotency_key": "order-123"}'`,
-    js: `const res = await fetch('${endpoint}', {
-  method: 'POST',
-  headers: {
-    'Authorization': 'Bearer ${revealed ? apiKey : '<API_KEY>'}',
-    'Content-Type': 'application/json'
-  },
-  body: JSON.stringify({ duration_id: 0, quantity: 1, idempotency_key: 'order-123' })
-});`,
-    py: `import requests
-r = requests.post(
-    '${endpoint}',
-    headers={'Authorization': 'Bearer ${revealed ? apiKey : '<API_KEY>'}'},
-    json={'duration_id': 0, 'quantity': 1, 'idempotency_key': 'order-123'}
-)`
+    curl: `# 1. Fetch live catalog & duration_ids\ncurl -s "${catalogEndpoint}" \\\n  -H "Authorization: Bearer ${revealed ? apiKey : '<API_KEY>'}"\n\n# 2. Generate license key\ncurl -s -X POST "${endpoint}" \\\n  -H "Authorization: Bearer ${revealed ? apiKey : '<API_KEY>'}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"duration_id": ${sampleDur}, "quantity": 1, "idempotency_key": "order-123"}'`,
+    js: `const res = await fetch('${endpoint}', {\n  method: 'POST',\n  headers: {\n    'Authorization': 'Bearer ${revealed ? apiKey : '<API_KEY>'}',\n    'Content-Type': 'application/json'\n  },\n  body: JSON.stringify({ duration_id: ${sampleDur}, quantity: 1, idempotency_key: 'order-123' })\n});\nconst data = await res.json();`,
+    py: `import requests\nr = requests.post(\n    '${endpoint}',\n    headers={'Authorization': 'Bearer ${revealed ? apiKey : '<API_KEY>'}'},\n    json={'duration_id': ${sampleDur}, 'quantity': 1, 'idempotency_key': 'order-123'}\n)\nprint(r.json())`
   };
 
   return (
@@ -784,10 +844,19 @@ r = requests.post(
 
       <div className="cyber-frame" style={{ marginBottom: 14 }}>
         <div className="field-group">
-          <div className="field-label">ENDPOINT</div>
+          <div className="field-label">GENERATE KEY ENDPOINT</div>
           <div className="data-row">
             <span className="mono-code">{endpoint}</span>
             <button type="button" className="btn-ghost" onClick={() => copyText(endpoint, 'Endpoint')}>
+              <CopyIcon size={13} /><span>Copy</span>
+            </button>
+          </div>
+        </div>
+        <div className="field-group">
+          <div className="field-label">LIVE CATALOG ENDPOINT</div>
+          <div className="data-row">
+            <span className="mono-code">{catalogEndpoint}</span>
+            <button type="button" className="btn-ghost" onClick={() => copyText(catalogEndpoint, 'Catalog URL')}>
               <CopyIcon size={13} /><span>Copy</span>
             </button>
           </div>
@@ -813,7 +882,7 @@ r = requests.post(
         </div>
       </div>
 
-      <div className="cyber-frame">
+      <div className="cyber-frame" style={{ marginBottom: 14 }}>
         <div className="page-split-head" style={{ marginBottom: 10 }}>
           <div className="pill-tabs">
             {(['curl', 'js', 'py'] as const).map((t) => (
@@ -834,6 +903,28 @@ r = requests.post(
         </div>
         <pre className="code-block">{snippets[lang]}</pre>
       </div>
+
+      {activeCatalogRows.length > 0 && (
+        <div className="cyber-frame">
+          <div className="page-split-head" style={{ marginBottom: 10 }}>
+            <strong style={{ fontSize: 13 }}>Catalog Duration IDs</strong>
+            {discountPercent > 0 && <span className="bonus-badge">{discountPercent}% off</span>}
+          </div>
+          <div className="data-list" style={{ maxHeight: 280, overflowY: 'auto' }}>
+            {activeCatalogRows.map((r) => (
+              <div key={`${r.durationId}-${r.productName}-${r.slot}`} className="data-row">
+                <div>
+                  <strong className="mono-code" style={{ color: '#8ee0ff', marginRight: 8 }}>#{r.durationId}</strong>
+                  <span style={{ fontSize: 13 }}>{r.productName} · {r.slot}</span>
+                </div>
+                <span className="mono-code tabular" style={{ fontSize: 12 }}>
+                  ${r.priceUsd.toFixed(2)} · {r.isCustom ? 'On-Demand' : `${r.stock} stock`}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -915,6 +1006,8 @@ export const ShopBotView: React.FC<{
 export const SubSellersView: React.FC<{
   subSellers: AccountRecord[];
   parentBalance: number;
+  parentPermissions: AccountPermissions;
+  parentDiscountPercent: number;
   onCreateAccount: (payload: {
     username: string;
     email: string;
@@ -922,10 +1015,19 @@ export const SubSellersView: React.FC<{
     role: 'reseller' | 'admin';
     initialBalanceUsd: number;
     permissions: AccountPermissions;
+    discountPercent?: number;
   }) => Promise<boolean>;
   onTransferCredit: (targetUsername: string, amountUsd: number) => Promise<boolean>;
   onBanToggle: (targetUsername: string, action: 'BAN' | 'UNBAN') => Promise<void>;
-}> = ({ subSellers, parentBalance, onCreateAccount, onTransferCredit, onBanToggle }) => {
+}> = ({
+  subSellers,
+  parentBalance,
+  parentPermissions,
+  parentDiscountPercent,
+  onCreateAccount,
+  onTransferCredit,
+  onBanToggle
+}) => {
   const [createOpen, setCreateOpen] = useState(false);
   const [transferTarget, setTransferTarget] = useState<AccountRecord | null>(null);
   const [amount, setAmount] = useState('5');
@@ -987,6 +1089,9 @@ export const SubSellersView: React.FC<{
       <CreateAccountModal
         open={createOpen}
         allowAdminRole={false}
+        allowDiscount={parentDiscountPercent > 0}
+        maxDiscountPercent={parentDiscountPercent}
+        actorPermissions={parentPermissions}
         onCreate={onCreateAccount}
         onClose={() => setCreateOpen(false)}
       />

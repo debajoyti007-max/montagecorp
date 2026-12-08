@@ -36,6 +36,7 @@ const ROUTE_MAP = new Map([
   ['/api/v1/generate_key', 'v1/generate_key.js'],
   ['/api/v1/generate_key.php', 'v1/generate_key.js'],
   ['/api/v1/verify_key', 'v1/verify_key.js'],
+  ['/api/v1/catalog', 'router.js'],
   ['/api/deposits', 'router.js'],
   ['/api/accounts/manage', 'router.js'],
   ['/api/admin/action', 'router.js'],

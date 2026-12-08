@@ -1,13 +1,15 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type {
   AccountPermissions,
   AccountRecord,
   ActivityRecord,
   BuyerOrderRecord,
   DepositRecord,
+  FinanceSummary,
   LicenseKeyRecord,
   NavPage,
   ProductItem,
+  SupplierConfigPublic,
   SystemConfig
 } from '../types/portal.ts';
 import { CreateAccountModal } from '../components/CreateAccountModal.tsx';
@@ -18,11 +20,34 @@ export const AdminOverviewView: React.FC<{
   keys: LicenseKeyRecord[];
   deposits: DepositRecord[];
   activities: ActivityRecord[];
+  productsCount: number;
+  financeSummary?: FinanceSummary;
+  supplier?: SupplierConfigPublic;
+  onSyncSupplier: () => Promise<void>;
   onNavigate: (page: NavPage) => void;
-}> = ({ accounts, keys, deposits, activities, onNavigate }) => {
+}> = ({
+  accounts,
+  keys,
+  deposits,
+  activities,
+  productsCount,
+  financeSummary,
+  supplier,
+  onSyncSupplier,
+  onNavigate
+}) => {
+  const [syncing, setSyncing] = useState(false);
   const pendingCount = deposits.filter((d) => d.status === 'PENDING').length;
-  const activeKeys = keys.filter((k) => k.status === 'ACTIVE' || k.status === 'WAITING').length;
   const totalWalletUsd = accounts.reduce((acc, a) => acc + (a.role !== 'owner' ? Number(a.balanceUsd || 0) : 0), 0);
+
+  const handleSync = async () => {
+    setSyncing(true);
+    try {
+      await onSyncSupplier();
+    } finally {
+      setSyncing(false);
+    }
+  };
 
   return (
     <div>
@@ -31,54 +56,73 @@ export const AdminOverviewView: React.FC<{
           <GridIcon size={18} />
           <span>ADMIN OVERVIEW</span>
         </h1>
-        {pendingCount > 0 && (
-          <button type="button" className="btn-ghost" onClick={() => onNavigate('admin-deposits')}>
-            Pending Deposits ({pendingCount})
-          </button>
-        )}
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <span className={`status-pill ${supplier?.hasToken ? 'active' : 'suspended'}`}>
+            {supplier?.hasToken ? 'Supplier Connected' : 'Supplier Unconfigured'}
+          </span>
+          {pendingCount > 0 && (
+            <button type="button" className="btn-ghost" onClick={() => onNavigate('admin-deposits')}>
+              Pending ({pendingCount})
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="kpi-grid">
         <div className="kpi-card">
-          <div className="k-label">Accounts</div>
-          <div className="k-value tabular">{accounts.length}</div>
+          <div className="k-label">Net Profit</div>
+          <div className="k-value tabular" style={{ color: '#49e6a8' }}>
+            ${(financeSummary?.netProfitUsd ?? 0).toFixed(2)}
+          </div>
+        </div>
+        <div className="kpi-card">
+          <div className="k-label">Gross Revenue</div>
+          <div className="k-value tabular" style={{ color: 'var(--accent-strong)' }}>
+            ${(financeSummary?.totalRevenueUsd ?? 0).toFixed(2)}
+          </div>
+        </div>
+        <div className="kpi-card">
+          <div className="k-label">Supplier Spend</div>
+          <div className="k-value tabular">
+            ${(financeSummary?.totalSupplierCostUsd ?? 0).toFixed(2)}
+          </div>
         </div>
         <div className="kpi-card">
           <div className="k-label">Seller Liquidity</div>
-          <div className="k-value tabular" style={{ color: 'var(--accent-strong)' }}>${totalWalletUsd.toFixed(2)}</div>
-        </div>
-        <div className="kpi-card">
-          <div className="k-label">Active Keys</div>
-          <div className="k-value tabular">{activeKeys}</div>
-        </div>
-        <div className="kpi-card">
-          <div className="k-label">Pending Deposits</div>
-          <div className="k-value tabular" style={{ color: pendingCount > 0 ? 'var(--amber)' : undefined }}>{pendingCount}</div>
+          <div className="k-value tabular" style={{ color: 'var(--amber)' }}>
+            ${totalWalletUsd.toFixed(2)}
+          </div>
         </div>
       </div>
 
       <div className="quick-actions">
-        <button type="button" className="btn-primary" onClick={() => onNavigate('admin-accounts')}>
-          <UsersIcon size={15} /><span>Manage Accounts</span>
+        <button type="button" className="btn-primary" onClick={() => onNavigate('admin-catalog')}>
+          <KeyIcon size={15} />
+          <span>Catalog ({productsCount})</span>
         </button>
-        <button type="button" className="btn-emerald" style={{ height: 46 }} onClick={() => onNavigate('admin-deposits')}>
-          <PlusIcon size={15} /><span>Deposit Queue ({pendingCount})</span>
+        <button type="button" className="btn-emerald" style={{ height: 46 }} onClick={handleSync} disabled={syncing}>
+          <PlusIcon size={15} />
+          <span>{syncing ? 'Syncing Supplier...' : 'Sync Supplier'}</span>
         </button>
-        <button type="button" className="btn-ghost" style={{ height: 46, justifyContent: 'center' }} onClick={() => onNavigate('admin-catalog')}>
-          <KeyIcon size={15} /><span>Products &amp; Pricing</span>
+        <button type="button" className="btn-ghost" style={{ height: 46, justifyContent: 'center' }} onClick={() => onNavigate('admin-accounts')}>
+          <UsersIcon size={15} />
+          <span>Accounts ({accounts.length})</span>
         </button>
       </div>
 
       <div className="cyber-frame">
         <div className="page-split-head" style={{ marginBottom: 10 }}>
           <strong style={{ fontSize: 13 }}>System Activity</strong>
+          <span className="rate-pill tabular">{keys.length} keys</span>
         </div>
         <div className="data-list">
           {activities.slice(0, 8).map((a) => (
             <div key={a.id} className="data-row">
               <div>
                 <div style={{ fontSize: 13, fontWeight: 600 }}>{a.title}</div>
-                <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 2 }}>{a.details} · @{a.actorUsername}</div>
+                <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 2 }}>
+                  {a.details} · @{a.actorUsername}
+                </div>
               </div>
               <span className={`status-pill ${a.status === 'SUCCESS' ? 'completed' : 'pending'}`}>{a.status}</span>
             </div>
@@ -91,6 +135,7 @@ export const AdminOverviewView: React.FC<{
 
 export const AdminAccountsView: React.FC<{
   accounts: AccountRecord[];
+  products: ProductItem[];
   isRootOwner: boolean;
   onCreateAccount: (payload: {
     username: string;
@@ -99,11 +144,18 @@ export const AdminAccountsView: React.FC<{
     role: 'reseller' | 'admin';
     initialBalanceUsd: number;
     permissions: AccountPermissions;
+    discountPercent?: number;
+    allowedProducts?: string[];
   }) => Promise<boolean>;
   onAdjustBalance: (username: string, amountUsd: number, mode: 'add' | 'set') => Promise<boolean>;
-  onUpdatePermissions: (username: string, permissions: AccountPermissions) => Promise<void>;
+  onUpdateAccess: (
+    username: string,
+    permissions: AccountPermissions,
+    discountPercent: number,
+    allowedProducts: string[]
+  ) => Promise<void>;
   onBanToggle: (username: string, action: 'BAN' | 'UNBAN') => Promise<void>;
-}> = ({ accounts, isRootOwner, onCreateAccount, onAdjustBalance, onUpdatePermissions, onBanToggle }) => {
+}> = ({ accounts, products, isRootOwner, onCreateAccount, onAdjustBalance, onUpdateAccess, onBanToggle }) => {
   const [search, setSearch] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
   const [balanceTarget, setBalanceTarget] = useState<AccountRecord | null>(null);
@@ -111,6 +163,8 @@ export const AdminAccountsView: React.FC<{
   const [balanceMode, setBalanceMode] = useState<'add' | 'set'>('add');
   const [permTarget, setPermTarget] = useState<AccountRecord | null>(null);
   const [permDraft, setPermDraft] = useState<AccountPermissions | null>(null);
+  const [discountDraft, setDiscountDraft] = useState('0');
+  const [allowedDraft, setAllowedDraft] = useState<string[]>([]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -129,7 +183,12 @@ export const AdminAccountsView: React.FC<{
   const handlePermSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!permTarget || !permDraft) return;
-    await onUpdatePermissions(permTarget.username, permDraft);
+    await onUpdateAccess(
+      permTarget.username,
+      permDraft,
+      Math.min(90, Math.max(0, Number(discountDraft) || 0)),
+      allowedDraft
+    );
     setPermTarget(null);
     setPermDraft(null);
   };
@@ -141,7 +200,12 @@ export const AdminAccountsView: React.FC<{
           <UsersIcon size={18} />
           <span>ACCOUNTS &amp; WALLETS</span>
         </h1>
-        <button type="button" className="btn-emerald" style={{ width: 'auto', height: 36, padding: '0 14px' }} onClick={() => setCreateOpen(true)}>
+        <button
+          type="button"
+          className="btn-emerald"
+          style={{ width: 'auto', height: 36, padding: '0 14px' }}
+          onClick={() => setCreateOpen(true)}
+        >
           <PlusIcon size={14} /><span>Create Account</span>
         </button>
       </div>
@@ -165,9 +229,15 @@ export const AdminAccountsView: React.FC<{
                   <strong className="mono-code">@{acc.username}</strong>
                   <span className="status-pill waiting">{acc.role}</span>
                   <span className={`status-pill ${acc.status.toLowerCase()}`}>{acc.status}</span>
+                  {(acc.discountPercent ?? 0) > 0 && (
+                    <span className="bonus-badge">{acc.discountPercent}% off</span>
+                  )}
                 </div>
                 <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 3 }}>
                   {acc.email || '—'} · Uplink: {acc.uplink || 'system'}
+                  {acc.allowedProducts && acc.allowedProducts.length > 0
+                    ? ` · ${acc.allowedProducts.length} product(s)`
+                    : ' · All products'}
                 </div>
               </div>
 
@@ -176,16 +246,18 @@ export const AdminAccountsView: React.FC<{
                   ${Number(acc.balanceUsd || 0).toFixed(2)}
                 </span>
                 <button type="button" className="btn-ghost" onClick={() => setBalanceTarget(acc)}>Balance</button>
-                {isRootOwner && acc.role !== 'owner' && (
+                {acc.role !== 'owner' && (isRootOwner || acc.role === 'reseller') && (
                   <button
                     type="button"
                     className="btn-ghost"
                     onClick={() => {
                       setPermTarget(acc);
                       setPermDraft({ ...acc.permissions });
+                      setDiscountDraft(String(acc.discountPercent ?? 0));
+                      setAllowedDraft(acc.allowedProducts ?? []);
                     }}
                   >
-                    Permissions
+                    Access
                   </button>
                 )}
                 {acc.role !== 'owner' && (
@@ -206,6 +278,8 @@ export const AdminAccountsView: React.FC<{
       <CreateAccountModal
         open={createOpen}
         allowAdminRole={isRootOwner}
+        allowDiscount
+        products={products.filter((p) => p.status !== 'INACTIVE')}
         onCreate={onCreateAccount}
         onClose={() => setCreateOpen(false)}
       />
@@ -228,7 +302,7 @@ export const AdminAccountsView: React.FC<{
               <label className="field-label">MODE</label>
               <select className="text-input" value={balanceMode} onChange={(e) => setBalanceMode(e.target.value as 'add' | 'set')}>
                 <option value="add">Add Balance (+$ USD)</option>
-                <option value="set">Set Exact Balance ($ USD)</option>
+                {isRootOwner && <option value="set">Set Exact Balance ($ USD)</option>}
               </select>
             </div>
             <div className="field-group">
@@ -244,17 +318,30 @@ export const AdminAccountsView: React.FC<{
         <div className="sheet-backdrop" onClick={() => setPermTarget(null)} role="presentation">
           <form
             className="sheet-card"
-            style={{ background: '#0b111b', border: '1px solid var(--accent-border)', padding: 18, maxWidth: 500 }}
+            style={{ background: '#0b111b', border: '1px solid var(--accent-border)', padding: 18, maxWidth: 540, overflowY: 'auto' }}
             onClick={(e) => e.stopPropagation()}
             onSubmit={handlePermSubmit}
           >
             <div className="drawer-head" style={{ marginBottom: 12 }}>
-              <strong style={{ fontFamily: 'var(--font-mono)', fontSize: 14 }}>PERMISSIONS · @{permTarget.username}</strong>
+              <strong style={{ fontFamily: 'var(--font-mono)', fontSize: 14 }}>ACCESS · @{permTarget.username}</strong>
               <button type="button" className="btn-ghost" style={{ height: 28, padding: '0 8px' }} onClick={() => setPermTarget(null)}>
                 <CloseIcon size={14} />
               </button>
             </div>
-            <div className="perm-grid">
+            <div className="field-group">
+              <label className="field-label">RESELLER DISCOUNT (% OFF RETAIL, 0-90)</label>
+              <input
+                type="number"
+                min="0"
+                max="90"
+                step="0.5"
+                className="text-input tabular"
+                value={discountDraft}
+                onChange={(e) => setDiscountDraft(e.target.value)}
+              />
+            </div>
+            <div className="field-label" style={{ marginBottom: 6 }}><span>PERMISSIONS</span></div>
+            <div className="perm-grid" style={{ marginBottom: 14 }}>
               {(Object.keys(permDraft) as (keyof AccountPermissions)[]).map((k) => (
                 <label key={k} className={`perm-tile ${permDraft[k] ? 'is-checked' : ''}`}>
                   <input
@@ -266,6 +353,30 @@ export const AdminAccountsView: React.FC<{
                 </label>
               ))}
             </div>
+            {products.length > 0 && (
+              <>
+                <div className="field-label" style={{ marginBottom: 6 }}>
+                  <span>PRODUCT ALLOWLIST ({allowedDraft.length === 0 ? 'All Products' : `${allowedDraft.length} selected`})</span>
+                </div>
+                <div className="perm-grid">
+                  {products.map((p) => {
+                    const checked = allowedDraft.includes(p.id);
+                    return (
+                      <label key={p.id} className={`perm-tile ${checked ? 'is-checked' : ''}`}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setAllowedDraft((prev) => (prev.includes(p.id) ? prev.filter((x) => x !== p.id) : [...prev, p.id]))
+                          }
+                        />
+                        <span>{p.name}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </>
+            )}
             <div className="modal-actions">
               <button type="button" className="btn-ghost" onClick={() => setPermTarget(null)}>Cancel</button>
               <button type="submit" className="btn-emerald" style={{ width: 'auto', height: 36, padding: '0 16px' }}>Save</button>
@@ -279,38 +390,59 @@ export const AdminAccountsView: React.FC<{
 
 export const AdminCatalogView: React.FC<{
   products: ProductItem[];
+  supplier?: SupplierConfigPublic;
+  isRootOwner: boolean;
+  onSyncSupplier: () => Promise<void>;
+  onApplyMarkup: (markupPercent: number) => Promise<void>;
   onSaveProduct: (product: ProductItem) => Promise<void>;
-}> = ({ products, onSaveProduct }) => {
-  const [name, setName] = useState('');
-  const [platform, setPlatform] = useState<ProductItem['platform']>('Android');
-  const [version, setVersion] = useState('1.0.0');
-  const [downloadUrl, setDownloadUrl] = useState('');
-  const [p1, setP1] = useState('2');
-  const [p7, setP7] = useState('4');
-  const [p31, setP31] = useState('10');
+}> = ({ products, supplier, isRootOwner, onSyncSupplier, onApplyMarkup, onSaveProduct }) => {
+  const [search, setSearch] = useState('');
+  const [syncing, setSyncing] = useState(false);
+  const [bulkMarkup, setBulkMarkup] = useState(String(supplier?.defaultMarkupPercent ?? 0));
+  const [editing, setEditing] = useState<ProductItem | null>(null);
+  const [savingId, setSavingId] = useState('');
 
-  const handleAdd = async (e: React.FormEvent) => {
+  useEffect(() => {
+    if (supplier?.defaultMarkupPercent !== undefined) {
+      setBulkMarkup(String(supplier.defaultMarkupPercent));
+    }
+  }, [supplier?.defaultMarkupPercent]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return products;
+    return products.filter((p) => p.name.toLowerCase().includes(q) || p.platform.toLowerCase().includes(q));
+  }, [products, search]);
+
+  const runSync = async () => {
+    setSyncing(true);
+    try {
+      await onSyncSupplier();
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const runMarkup = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
-    const d1 = Number(p1) || 2;
-    const d7 = Number(p7) || 4;
-    const d31 = Number(p31) || 10;
+    setSyncing(true);
+    try {
+      await onApplyMarkup(Math.max(0, Math.min(500, Number(bulkMarkup) || 0)));
+    } finally {
+      setSyncing(false);
+    }
+  };
 
-    await onSaveProduct({
-      id: name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-'),
-      name: name.trim(),
-      platform,
-      version: version.trim() || '1.0.0',
-      downloadUrl: downloadUrl.trim(),
-      status: 'ACTIVE',
-      variants: [
-        { id: '1d', slot: '1 Day', label: `1 Day — $${d1.toFixed(2)}`, days: 1, priceUsd: d1 },
-        { id: '7d', slot: '7 Days', label: `7 Days — $${d7.toFixed(2)}`, days: 7, priceUsd: d7 },
-        { id: '31d', slot: '31 Days', label: `31 Days — $${d31.toFixed(2)}`, days: 31, priceUsd: d31 }
-      ]
-    });
-    setName('');
-    setDownloadUrl('');
+  const saveEditProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editing) return;
+    setSavingId(editing.id);
+    try {
+      await onSaveProduct(editing);
+      setEditing(null);
+    } finally {
+      setSavingId('');
+    }
   };
 
   return (
@@ -318,64 +450,242 @@ export const AdminCatalogView: React.FC<{
       <div className="page-split-head">
         <h1 className="page-split-title">
           <KeyIcon size={18} />
-          <span>PRODUCTS &amp; PRICING</span>
+          <span>SUPPLIER CATALOG &amp; PRICING</span>
         </h1>
+        <span className="rate-pill tabular">{products.length} products</span>
       </div>
 
-      <form className="cyber-frame" style={{ marginBottom: 16 }} onSubmit={handleAdd}>
-        <strong style={{ fontSize: 13, display: 'block', marginBottom: 12 }}>Add / Update Product</strong>
-        <div className="grid-2" style={{ marginBottom: 10 }}>
-          <input className="text-input" placeholder="Product Name" value={name} onChange={(e) => setName(e.target.value)} required />
-          <select className="text-input" value={platform} onChange={(e) => setPlatform(e.target.value as ProductItem['platform'])}>
-            <option value="Android">Android</option>
-            <option value="iOS">iOS</option>
-            <option value="Cross-Platform">Cross-Platform</option>
-            <option value="Desktop">Desktop</option>
-          </select>
+      <div className="cyber-frame glow-edge" style={{ marginBottom: 14 }}>
+        <div className="page-split-head" style={{ marginBottom: 10 }}>
+          <div>
+            <strong style={{ fontSize: 13 }}>Upstream Supplier Sync</strong>
+            <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 2 }}>
+              {supplier?.lastSyncedAt
+                ? `Last synced ${new Date(supplier.lastSyncedAt).toLocaleString()}`
+                : 'Not yet synced in this environment'}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn-emerald"
+            style={{ width: 'auto', height: 36, padding: '0 14px' }}
+            onClick={runSync}
+            disabled={syncing}
+          >
+            {syncing ? 'Syncing...' : 'Sync from Supplier'}
+          </button>
         </div>
-        <div className="grid-2" style={{ marginBottom: 10 }}>
-          <input className="text-input" placeholder="Version (e.g. 2.5.0)" value={version} onChange={(e) => setVersion(e.target.value)} />
-          <input className="text-input" placeholder="Download URL" value={downloadUrl} onChange={(e) => setDownloadUrl(e.target.value)} />
-        </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10, marginBottom: 12 }}>
-          <input type="number" step="0.01" className="text-input tabular" placeholder="1 Day ($)" value={p1} onChange={(e) => setP1(e.target.value)} />
-          <input type="number" step="0.01" className="text-input tabular" placeholder="7 Days ($)" value={p7} onChange={(e) => setP7(e.target.value)} />
-          <input type="number" step="0.01" className="text-input tabular" placeholder="31 Days ($)" value={p31} onChange={(e) => setP31(e.target.value)} />
-        </div>
-        <button type="submit" className="btn-primary">Save Product</button>
-      </form>
+
+        {isRootOwner && (
+          <form onSubmit={runMarkup} style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <input
+              type="number"
+              min="0"
+              max="500"
+              step="1"
+              className="text-input tabular"
+              style={{ maxWidth: 160 }}
+              value={bulkMarkup}
+              onChange={(e) => setBulkMarkup(e.target.value)}
+              placeholder="Markup %"
+            />
+            <button type="submit" className="btn-ghost" disabled={syncing}>
+              Apply +{bulkMarkup || 0}% Global Markup
+            </button>
+          </form>
+        )}
+      </div>
+
+      <div className="cyber-frame" style={{ marginBottom: 14 }}>
+        <input
+          className="text-input"
+          placeholder="Filter synced products by name or platform..."
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+      </div>
 
       <div className="cyber-frame">
-        <div className="data-list">
-          {products.map((p) => (
-            <div key={p.id} className="data-row">
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <strong>{p.name}</strong>
-                  <span className={`status-pill ${p.status === 'ACTIVE' ? 'active' : 'paused'}`}>{p.status}</span>
+        {filtered.length === 0 ? (
+          <div style={{ textAlign: 'center', padding: 24, fontSize: 13, color: 'var(--ink-dim)' }}>
+            No synced products yet. Click Sync from Supplier above.
+          </div>
+        ) : (
+          <div className="data-list">
+            {filtered.map((p) => (
+              <div key={p.id} className="data-row" style={{ alignItems: 'flex-start' }}>
+                <div style={{ flex: 1 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <strong>{p.name}</strong>
+                    <span className={`status-pill ${p.status === 'ACTIVE' ? 'active' : 'paused'}`}>{p.status}</span>
+                    {p.supplierProductId && (
+                      <span className="rate-pill tabular" style={{ fontSize: 10 }}>ID #{p.supplierProductId}</span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 3, marginBottom: 6 }}>
+                    {p.platform} · v{p.version} · {p.variants.length} duration(s)
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    {p.variants.map((v) => {
+                      const cost = v.supplierPriceUsd ?? v.priceUsd;
+                      const profit = Math.round((v.priceUsd - cost) * 100) / 100;
+                      return (
+                        <span
+                          key={v.id}
+                          className="mono-code"
+                          style={{
+                            fontSize: 11,
+                            padding: '3px 7px',
+                            borderRadius: 6,
+                            background: 'rgba(15, 23, 42, 0.85)',
+                            border: '1px solid var(--line)'
+                          }}
+                        >
+                          {v.slot}: Sell ${v.priceUsd.toFixed(2)} | Cost ${cost.toFixed(2)} (
+                          <span style={{ color: profit >= 0 ? '#49e6a8' : '#f87171' }}>
+                            {profit >= 0 ? `+$${profit.toFixed(2)}` : `-$${Math.abs(profit).toFixed(2)}`}
+                          </span>
+                          ) · Stock {v.isCustom ? '∞' : (v.stock ?? 0)}
+                        </span>
+                      );
+                    })}
+                  </div>
                 </div>
-                <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 3 }}>
-                  {p.platform} · v{p.version} · {p.variants.map((v) => v.label).join(' | ')}
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <button type="button" className="btn-ghost" onClick={() => setEditing(JSON.parse(JSON.stringify(p)) as ProductItem)}>
+                    Edit Pricing
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    disabled={savingId === p.id}
+                    onClick={async () => {
+                      setSavingId(p.id);
+                      try {
+                        await onSaveProduct({ ...p, status: p.status === 'ACTIVE' ? 'MAINTENANCE' : 'ACTIVE' });
+                      } finally {
+                        setSavingId('');
+                      }
+                    }}
+                  >
+                    {p.status === 'ACTIVE' ? 'Pause' : 'Activate'}
+                  </button>
                 </div>
               </div>
-              <div style={{ display: 'flex', gap: 6 }}>
-                <button
-                  type="button"
-                  className="btn-ghost"
-                  onClick={() =>
-                    onSaveProduct({
-                      ...p,
-                      status: p.status === 'ACTIVE' ? 'MAINTENANCE' : 'ACTIVE'
-                    })
-                  }
+            ))}
+          </div>
+        )}
+      </div>
+
+      {editing && (
+        <div className="sheet-backdrop" onClick={() => setEditing(null)} role="presentation">
+          <form
+            className="sheet-card"
+            style={{ background: '#0b111b', border: '1px solid var(--accent-border)', padding: 18, maxWidth: 620, overflowY: 'auto' }}
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={saveEditProduct}
+          >
+            <div className="drawer-head" style={{ marginBottom: 12 }}>
+              <strong style={{ fontFamily: 'var(--font-mono)', fontSize: 14 }}>{editing.name}</strong>
+              <button type="button" className="btn-ghost" style={{ height: 28, padding: '0 8px' }} onClick={() => setEditing(null)}>
+                <CloseIcon size={14} />
+              </button>
+            </div>
+
+            <div className="grid-2" style={{ marginBottom: 10 }}>
+              <div>
+                <label className="field-label">PLATFORM</label>
+                <select
+                  className="text-input"
+                  value={editing.platform}
+                  onChange={(e) => setEditing({ ...editing, platform: e.target.value as ProductItem['platform'] })}
                 >
-                  {p.status === 'ACTIVE' ? 'Set Maintenance' : 'Activate'}
-                </button>
+                  <option value="iOS">iOS</option>
+                  <option value="Android">Android</option>
+                  <option value="Cross-Platform">Cross-Platform</option>
+                  <option value="Desktop">Desktop</option>
+                </select>
+              </div>
+              <div>
+                <label className="field-label">STATUS</label>
+                <select
+                  className="text-input"
+                  value={editing.status}
+                  onChange={(e) => setEditing({ ...editing, status: e.target.value as ProductItem['status'] })}
+                >
+                  <option value="ACTIVE">ACTIVE</option>
+                  <option value="MAINTENANCE">MAINTENANCE</option>
+                  <option value="INACTIVE">INACTIVE</option>
+                </select>
               </div>
             </div>
-          ))}
+
+            <div className="grid-2" style={{ marginBottom: 14 }}>
+              <div>
+                <label className="field-label">VERSION</label>
+                <input
+                  className="text-input"
+                  value={editing.version}
+                  onChange={(e) => setEditing({ ...editing, version: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className="field-label">CLIENT DOWNLOAD URL</label>
+                <input
+                  className="text-input"
+                  placeholder="https://..."
+                  value={editing.downloadUrl}
+                  onChange={(e) => setEditing({ ...editing, downloadUrl: e.target.value })}
+                />
+              </div>
+            </div>
+
+            <div className="field-label" style={{ marginBottom: 8 }}><span>VARIANT SELLING PRICES ($ USD)</span></div>
+            <div className="data-list" style={{ marginBottom: 14 }}>
+              {editing.variants.map((v, idx) => {
+                const supCost = v.supplierPriceUsd ?? 0;
+                const netMargin = Math.round((v.priceUsd - supCost) * 100) / 100;
+                return (
+                  <div key={v.id} className="data-row">
+                    <div>
+                      <strong style={{ fontSize: 13 }}>{v.slot}</strong>
+                      <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
+                        Supplier Cost: ${supCost.toFixed(2)} · Stock: {v.isCustom ? 'On-Demand' : (v.stock ?? 0)}
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <span className="mono-code tabular" style={{ fontSize: 12, color: netMargin >= 0 ? '#49e6a8' : '#f87171' }}>
+                        {netMargin >= 0 ? `+$${netMargin.toFixed(2)}` : `-$${Math.abs(netMargin).toFixed(2)}`}
+                      </span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        className="text-input tabular"
+                        style={{ width: 100 }}
+                        value={v.priceUsd}
+                        onChange={(e) => {
+                          const val = Math.max(0, Number(e.target.value) || 0);
+                          const next = [...editing.variants];
+                          next[idx] = { ...v, priceUsd: val, label: `${v.slot} — $${val.toFixed(2)}` };
+                          setEditing({ ...editing, variants: next });
+                        }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="modal-actions">
+              <button type="button" className="btn-ghost" onClick={() => setEditing(null)}>Cancel</button>
+              <button type="submit" className="btn-emerald" style={{ width: 'auto', height: 36, padding: '0 16px' }} disabled={Boolean(savingId)}>
+                {savingId ? 'Saving...' : 'Save Pricing'}
+              </button>
+            </div>
+          </form>
         </div>
-      </div>
+      )}
     </div>
   );
 };
@@ -435,18 +745,22 @@ export const AdminDepositsView: React.FC<{
           {buyerOrders.map((o) => (
             <div key={o.id} className="data-row">
               <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                   <strong className="mono-code">{o.id}</strong>
                   <span className={`status-pill ${o.status.toLowerCase()}`}>{o.status}</span>
+                  {o.status === 'COMPLETED' && (
+                    <span className="mono-code" style={{ fontSize: 11, color: '#8ee0ff' }}>{o.key}</span>
+                  )}
                 </div>
                 <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 3 }}>
-                  {o.productName} · {o.planDuration} · ${o.amountUsd.toFixed(2)} (₹{o.amountInr.toFixed(0)}) · {o.buyerEmail}
+                  {o.productName} · {o.planDuration} · Sell ${o.amountUsd.toFixed(2)} (₹{o.amountInr.toFixed(0)})
+                  {o.supplierCostUsd !== undefined ? ` · Cost $${o.supplierCostUsd.toFixed(2)}` : ''} · {o.buyerEmail}
                 </div>
               </div>
               {o.status === 'PENDING' && (
                 <div style={{ display: 'flex', gap: 6 }}>
                   <button type="button" className="btn-emerald" style={{ width: 'auto', height: 32, padding: '0 12px', fontSize: 11 }} onClick={() => onReviewOrder(o.id, 'COMPLETED')}>
-                    Issue Key
+                    Approve &amp; Mint
                   </button>
                   <button type="button" className="btn-danger-outline" onClick={() => onReviewOrder(o.id, 'REJECTED')}>
                     Reject
@@ -491,12 +805,15 @@ export const AdminKeysView: React.FC<{
           {filtered.map((k) => (
             <div key={k.id} className="data-row">
               <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                   <span className="mono-code" style={{ fontWeight: 700, color: '#8ee0ff' }}>{k.key}</span>
                   <span className={`status-pill ${k.status.toLowerCase()}`}>{k.status}</span>
                 </div>
                 <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 3 }}>
                   @{k.creatorUsername} · {k.productName} · {k.planDuration} · HWID: {k.deviceHwid || 'Unbound'}
+                  {k.clientPriceUsd !== undefined
+                    ? ` · Sold $${k.clientPriceUsd.toFixed(2)} | Cost $${(k.supplierCostUsd ?? 0).toFixed(2)} | Net $${(k.profitUsd ?? 0).toFixed(2)}`
+                    : ''}
                 </div>
               </div>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -525,46 +842,152 @@ export const AdminKeysView: React.FC<{
 
 export const AdminSettingsView: React.FC<{
   system: SystemConfig;
+  supplier?: SupplierConfigPublic;
+  isRootOwner: boolean;
   onSaveSystem: (next: Partial<SystemConfig>) => Promise<void>;
-}> = ({ system, onSaveSystem }) => {
+  onSaveSupplier: (next: { apiUrl?: string; apiToken?: string; defaultMarkupPercent?: number }) => Promise<void>;
+}> = ({ system, supplier, isRootOwner, onSaveSystem, onSaveSupplier }) => {
   const [form, setForm] = useState(system);
+  const [supUrl, setSupUrl] = useState(supplier?.apiUrl || 'https://sellerdashboard.store/api/v1');
+  const [supToken, setSupToken] = useState('');
+  const [supMarkup, setSupMarkup] = useState(String(supplier?.defaultMarkupPercent ?? 0));
+
+  useEffect(() => {
+    setForm(system);
+  }, [system]);
+
+  useEffect(() => {
+    if (!supplier) return;
+    if (supplier.apiUrl) setSupUrl(supplier.apiUrl);
+    setSupMarkup(String(supplier.defaultMarkupPercent ?? 0));
+  }, [supplier]);
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     await onSaveSystem(form);
   };
+
+  const handleSaveSupplier = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await onSaveSupplier({
+      apiUrl: supUrl,
+      ...(supToken.trim() ? { apiToken: supToken.trim() } : {}),
+      defaultMarkupPercent: Math.max(0, Math.min(500, Number(supMarkup) || 0))
+    });
+    setSupToken('');
+  };
+
   return (
     <div className="narrow-shell">
       <div className="page-split-head">
         <h1 className="page-split-title">
           <CodeIcon size={18} />
-          <span>GATEWAY &amp; RATES</span>
+          <span>GATEWAY &amp; SUPPLIER</span>
         </h1>
       </div>
-      <form className="cyber-frame" onSubmit={handleSave}>
+
+      {!isRootOwner && (
+        <div className="cyber-frame" style={{ marginBottom: 14, fontSize: 12, color: 'var(--ink-muted)' }}>
+          Global gateway rates &amp; supplier credentials are Owner-restricted. Read-only view.
+        </div>
+      )}
+
+      <form className="cyber-frame" style={{ marginBottom: 16 }} onSubmit={handleSave}>
+        <strong style={{ fontSize: 13, display: 'block', marginBottom: 12 }}>Payment Gateway &amp; Portal Controls</strong>
         <div className="field-group">
           <label className="field-label">USDT TO INR RATE (₹)</label>
-          <input type="number" className="text-input tabular" value={form.usdtToInrRate} onChange={(e) => setForm((p) => ({ ...p, usdtToInrRate: Number(e.target.value) || 90 }))} />
+          <input
+            type="number"
+            className="text-input tabular"
+            disabled={!isRootOwner}
+            value={form.usdtToInrRate}
+            onChange={(e) => setForm((p) => ({ ...p, usdtToInrRate: Number(e.target.value) || 90 }))}
+          />
         </div>
         <div className="field-group">
           <label className="field-label">UPI ID</label>
-          <input className="text-input mono-code" value={form.upiId} onChange={(e) => setForm((p) => ({ ...p, upiId: e.target.value }))} />
+          <input
+            className="text-input mono-code"
+            disabled={!isRootOwner}
+            value={form.upiId}
+            onChange={(e) => setForm((p) => ({ ...p, upiId: e.target.value }))}
+          />
         </div>
         <div className="field-group">
           <label className="field-label">USDT TRC20 ADDRESS</label>
-          <input className="text-input mono-code" value={form.trc20Address} onChange={(e) => setForm((p) => ({ ...p, trc20Address: e.target.value }))} />
+          <input
+            className="text-input mono-code"
+            disabled={!isRootOwner}
+            value={form.trc20Address}
+            onChange={(e) => setForm((p) => ({ ...p, trc20Address: e.target.value }))}
+          />
         </div>
         <div className="perm-grid" style={{ marginBottom: 14 }}>
           <label className={`perm-tile ${form.allowBuyerSelfHwidReset ? 'is-checked' : ''}`}>
-            <input type="checkbox" checked={form.allowBuyerSelfHwidReset} onChange={(e) => setForm((p) => ({ ...p, allowBuyerSelfHwidReset: e.target.checked }))} />
+            <input
+              type="checkbox"
+              disabled={!isRootOwner}
+              checked={form.allowBuyerSelfHwidReset}
+              onChange={(e) => setForm((p) => ({ ...p, allowBuyerSelfHwidReset: e.target.checked }))}
+            />
             <span>Buyer HWID Self-Reset</span>
           </label>
           <label className={`perm-tile ${form.maintenanceMode ? 'is-checked' : ''}`}>
-            <input type="checkbox" checked={form.maintenanceMode} onChange={(e) => setForm((p) => ({ ...p, maintenanceMode: e.target.checked }))} />
+            <input
+              type="checkbox"
+              disabled={!isRootOwner}
+              checked={form.maintenanceMode}
+              onChange={(e) => setForm((p) => ({ ...p, maintenanceMode: e.target.checked }))}
+            />
             <span>Maintenance Mode</span>
           </label>
         </div>
-        <button type="submit" className="btn-primary">Save Settings</button>
+        {isRootOwner && <button type="submit" className="btn-primary">Save Gateway Settings</button>}
       </form>
+
+      {isRootOwner && (
+        <form className="cyber-frame glow-edge" onSubmit={handleSaveSupplier}>
+          <div className="page-split-head" style={{ marginBottom: 12 }}>
+            <strong style={{ fontSize: 13 }}>Upstream Supplier API Credentials</strong>
+            <span className={`status-pill ${supplier?.hasToken ? 'active' : 'suspended'}`}>
+              {supplier?.hasToken ? supplier.maskedToken || 'Configured' : 'Missing Token'}
+            </span>
+          </div>
+          <div className="field-group">
+            <label className="field-label">SUPPLIER API BASE URL</label>
+            <input
+              type="url"
+              className="text-input mono-code"
+              value={supUrl}
+              onChange={(e) => setSupUrl(e.target.value)}
+              required
+            />
+          </div>
+          <div className="field-group">
+            <label className="field-label">ROTATE SUPPLIER API TOKEN (AES-256 ENCRYPTED)</label>
+            <input
+              type="password"
+              className="text-input mono-code"
+              placeholder={supplier?.hasToken ? `Configured (${supplier.maskedToken}) — enter to rotate` : 'Enter VSD_... API token'}
+              value={supToken}
+              onChange={(e) => setSupToken(e.target.value)}
+            />
+          </div>
+          <div className="field-group">
+            <label className="field-label">DEFAULT SYNC MARKUP % (FOR NEW ITEMS)</label>
+            <input
+              type="number"
+              min="0"
+              max="500"
+              step="1"
+              className="text-input tabular"
+              value={supMarkup}
+              onChange={(e) => setSupMarkup(e.target.value)}
+            />
+          </div>
+          <button type="submit" className="btn-emerald">Save Supplier Config</button>
+        </form>
+      )}
     </div>
   );
 };

@@ -15,6 +15,29 @@ import {
   type DbAccountRow
 } from '../../_lib/supabase.js';
 
+function clampResellerPermissions(
+  requested: AccountPermissions,
+  actorPerms: AccountPermissions
+): AccountPermissions {
+  return {
+    generateKeys: requested.generateKeys && actorPerms.generateKeys,
+    keyHistory: requested.keyHistory && actorPerms.keyHistory,
+    transactions: requested.transactions && actorPerms.transactions,
+    telegramBot: requested.telegramBot && actorPerms.telegramBot,
+    addBalance: requested.addBalance && actorPerms.addBalance,
+    deposits: requested.deposits && actorPerms.deposits,
+    subResellers: requested.subResellers && actorPerms.subResellers,
+    deviceReset: requested.deviceReset && actorPerms.deviceReset,
+    resetKeys: requested.resetKeys && actorPerms.resetKeys,
+    apiAccess: requested.apiAccess && actorPerms.apiAccess
+  };
+}
+
+function sanitizeAllowedProducts(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.map((v) => String(v || '').trim()).filter(Boolean))];
+}
+
 export async function POST(request: Request): Promise<Response> {
   try {
     const actor = await resolveSessionAccount(request);
@@ -23,13 +46,15 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     const body = await readJsonBody<{
-      type?: 'create' | 'permissions' | 'balance' | 'ban';
+      type?: 'create' | 'permissions' | 'pricing' | 'balance' | 'ban';
       username?: string;
       email?: string;
       password?: string;
       role?: 'reseller' | 'admin';
       initialBalanceUsd?: number;
       permissions?: AccountPermissions;
+      discountPercent?: number;
+      allowedProducts?: string[];
       targetUsername?: string;
       amountUsd?: number;
       mode?: 'add' | 'set';
@@ -48,6 +73,19 @@ export async function POST(request: Request): Promise<Response> {
         return errorResponse('Only Owners can create Admin accounts.', 403);
       }
 
+      const requestedPerms = sanitizePermissions(body.permissions ?? DEFAULT_SELLER_PERMISSIONS);
+      const effectivePerms =
+        actor.role === 'reseller' ? clampResellerPermissions(requestedPerms, actor.permissions) : requestedPerms;
+
+      const reqDisc = Math.min(90, Math.max(0, roundMoney(Number(body.discountPercent) || 0)));
+      const effectiveDisc = actor.role === 'reseller' ? Math.min(reqDisc, actor.discountPercent) : reqDisc;
+
+      let effectiveAllowed = sanitizeAllowedProducts(body.allowedProducts);
+      if (actor.role === 'reseller' && actor.allowedProducts.length > 0) {
+        const intersected = effectiveAllowed.filter((id) => actor.allowedProducts.includes(id));
+        effectiveAllowed = intersected.length > 0 ? intersected : [...actor.allowedProducts];
+      }
+
       const res = await sbRpc<{ success?: boolean; error?: string; username?: string }>('rpc_montage_create_account', {
         p_actor_username: actor.username,
         p_username: typeof body.username === 'string' ? body.username.trim().toLowerCase() : '',
@@ -55,7 +93,9 @@ export async function POST(request: Request): Promise<Response> {
         p_email: typeof body.email === 'string' ? body.email.trim() : '',
         p_role: requestedRole,
         p_initial_balance: Math.max(0, roundMoney(Number(body.initialBalanceUsd) || 0)),
-        p_permissions: sanitizePermissions(body.permissions ?? DEFAULT_SELLER_PERMISSIONS)
+        p_permissions: effectivePerms,
+        p_discount_percent: effectiveDisc,
+        p_allowed_products: effectiveAllowed
       });
 
       if (!res?.success) {
@@ -64,17 +104,17 @@ export async function POST(request: Request): Promise<Response> {
       return jsonResponse({ success: true, username: res.username });
     }
 
-    if (body.type === 'permissions') {
+    if (body.type === 'permissions' || body.type === 'pricing') {
       if (!privileged) {
-        return errorResponse('Permission denied: Only Owner or Admin can edit permissions.', 403);
+        return errorResponse('Permission denied: Only Owner or Admin can edit account access.', 403);
       }
       const target = typeof body.targetUsername === 'string' ? body.targetUsername.trim().toLowerCase() : '';
-      if (!target || !body.permissions) {
-        return errorResponse('Target username and permissions are required.', 400);
+      if (!target) {
+        return errorResponse('Target username is required.', 400);
       }
 
       const allAccounts = await sbFetch<DbAccountRow[]>(
-        '/rest/v1/montage_accounts?select=id,username,role,uplink&limit=500'
+        '/rest/v1/montage_accounts?select=id,username,role,uplink,permissions,discount_percent,allowed_products&limit=500'
       );
       const targetRow = allAccounts.find((a) => a.username.toLowerCase() === target);
       if (!targetRow) return errorResponse('Target account not found.', 404);
@@ -85,20 +125,32 @@ export async function POST(request: Request): Promise<Response> {
         return errorResponse('Target account is outside your downline.', 403);
       }
 
-      const cleanPerms = sanitizePermissions(body.permissions);
+      const patchPayload: Record<string, unknown> = {
+        updated_at: new Date().toISOString()
+      };
+      if (body.permissions) {
+        patchPayload.permissions = sanitizePermissions(body.permissions);
+      }
+      if (body.discountPercent !== undefined) {
+        patchPayload.discount_percent = Math.min(90, Math.max(0, roundMoney(Number(body.discountPercent) || 0)));
+      }
+      if (body.allowedProducts !== undefined) {
+        patchPayload.allowed_products = sanitizeAllowedProducts(body.allowedProducts);
+      }
+
       await sbFetch(`/rest/v1/montage_accounts?id=eq.${encodeURIComponent(targetRow.id)}`, {
         method: 'PATCH',
         headers: { Prefer: 'return=minimal' },
-        body: JSON.stringify({ permissions: cleanPerms, updated_at: new Date().toISOString() })
+        body: JSON.stringify(patchPayload)
       });
 
       await sbFetch('/rest/v1/montage_activities', {
         method: 'POST',
         headers: { Prefer: 'return=minimal' },
         body: JSON.stringify({
-          title: 'Permissions Updated',
+          title: body.type === 'pricing' ? 'Tier Pricing Updated' : 'Permissions Updated',
           event_type: 'SECURITY',
-          details: `Updated permissions for @${targetRow.username}`,
+          details: `Updated ${body.type} for @${targetRow.username}`,
           actor_username: actor.username,
           status: 'SUCCESS'
         })
