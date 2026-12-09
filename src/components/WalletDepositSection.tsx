@@ -4,6 +4,7 @@ import type { DepositRecord, DepositTier, RazorpayConfigPublic, SystemConfig } f
 import {
   isRazorpayReady,
   openRazorpayCheckout,
+  RazorpayCancelledError,
   type RazorpayCheckoutSession,
   type RazorpaySuccessResponse
 } from '../utils/razorpay.ts';
@@ -22,6 +23,7 @@ interface WalletDepositSectionProps {
   }) => Promise<{ razorpay?: RazorpayCheckoutSession } | boolean>;
   onVerifyDeposit: (payload: RazorpaySuccessResponse) => Promise<boolean>;
   onSyncDeposit?: (razorpayOrderId: string) => Promise<boolean>;
+  onCancelDeposit?: (razorpayOrderId: string) => Promise<void>;
   onNotify?: (kind: 'success' | 'error' | 'info', msg: string) => void;
 }
 
@@ -35,6 +37,7 @@ export const WalletDepositSection: React.FC<WalletDepositSectionProps> = ({
   onSubmitDeposit,
   onVerifyDeposit,
   onSyncDeposit,
+  onCancelDeposit,
   onNotify
 }) => {
   const [selectedTierId, setSelectedTierId] = useState(tiers[0]?.id ?? '');
@@ -53,6 +56,7 @@ export const WalletDepositSection: React.FC<WalletDepositSectionProps> = ({
       return;
     }
     setBusy(true);
+    let activeOrderId = '';
     try {
       const created = await onSubmitDeposit({
         tier: selectedTier,
@@ -61,10 +65,18 @@ export const WalletDepositSection: React.FC<WalletDepositSectionProps> = ({
       if (typeof created !== 'object' || !created || !created.razorpay) {
         return;
       }
+      activeOrderId = created.razorpay.orderId;
       const paymentResult = await openRazorpayCheckout(created.razorpay);
       await onVerifyDeposit(paymentResult);
     } catch (err) {
-      onNotify?.('error', err instanceof Error ? err.message : 'Razorpay payment did not complete');
+      if (err instanceof RazorpayCancelledError) {
+        if (activeOrderId) {
+          await onCancelDeposit?.(activeOrderId);
+        }
+        onNotify?.('info', 'Razorpay checkout cancelled.');
+      } else {
+        onNotify?.('error', err instanceof Error ? err.message : 'Razorpay payment did not complete');
+      }
     } finally {
       setBusy(false);
     }

@@ -13,7 +13,7 @@ export async function POST(request: Request): Promise<Response> {
       return errorResponse('Empty webhook payload.', 400);
     }
 
-    const cfg = await loadRazorpaySettings();
+    const cfg = await loadRazorpaySettings(true);
     if (!cfg.webhookSecret) {
       return errorResponse('Razorpay webhook secret is not configured.', 503);
     }

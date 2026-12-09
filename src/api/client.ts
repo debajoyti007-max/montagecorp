@@ -220,6 +220,18 @@ export const portalApi = {
     });
   },
 
+  cancelDepositRazorpay(razorpayOrderId: string): Promise<{
+    success: boolean;
+    cancelled: boolean;
+    fulfilled: boolean;
+    balanceUsd?: number;
+  }> {
+    return apiRequest('/api/deposits', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'cancel_razorpay', razorpayOrderId })
+    });
+  },
+
   reviewDeposit(payload: {
     depositId: string;
     decision: 'COMPLETED' | 'REJECTED';
@@ -425,6 +437,19 @@ export const portalApi = {
     return apiRequest('/api/buyer/public', {
       method: 'POST',
       body: JSON.stringify({ action: 'sync_razorpay', ...params })
+    });
+  },
+
+  cancelBuyerRazorpay(params: { orderId?: string; razorpayOrderId?: string }): Promise<{
+    success: boolean;
+    cancelled: boolean;
+    fulfilled: boolean;
+    order?: BuyerOrderRecord;
+    balanceUsd?: number;
+  }> {
+    return apiRequest('/api/buyer/public', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'cancel_razorpay', ...params })
     });
   },
 

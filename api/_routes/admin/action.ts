@@ -7,6 +7,7 @@ import {
   type SystemConfig
 } from '../../_lib/portalConfig.js';
 import { saveRazorpaySettings } from '../../_lib/razorpay.js';
+import { cancelPendingRazorpayTransaction, verifyAndFulfillRazorpayPayment } from '../../_lib/razorpayFulfill.js';
 import {
   saveSupplierSettings,
   syncSupplierCatalogToDb
@@ -31,8 +32,19 @@ interface BuyerOrderDbRow {
   plan_slot: string;
   duration_id?: number;
   supplier_cost_usd?: number | string;
+  method?: string;
+  payment_ref?: string;
   status: string;
   license_key: string;
+}
+
+interface DepositReviewDbRow {
+  id: string;
+  payment_id: string;
+  username: string;
+  method: string;
+  utr: string;
+  status: string;
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -78,6 +90,38 @@ export async function POST(request: Request): Promise<Response> {
         return errorResponse('Deposit ID and valid decision (COMPLETED/REJECTED) required.', 400);
       }
 
+      const depRows = await sbFetch<DepositReviewDbRow[]>(
+        `/rest/v1/montage_deposits?id=eq.${encodeURIComponent(depositId)}&select=id,payment_id,username,method,utr,status&limit=1`
+      );
+      const dep = Array.isArray(depRows) ? depRows[0] : null;
+      if (!dep) return errorResponse('Deposit request not found.', 404);
+
+      if (dep.method === 'Razorpay') {
+        if (decision === 'COMPLETED') {
+          const verified = await verifyAndFulfillRazorpayPayment({
+            razorpayOrderId: dep.utr || '',
+            verifyMode: 'sync',
+            actorUsername: actor.username,
+            actorRole: actor.role
+          });
+          if (!verified.fulfilled) {
+            return errorResponse(verified.error || 'Razorpay has not captured payment for this deposit yet.', 409);
+          }
+          return jsonResponse({ success: true, status: 'COMPLETED', balanceUsd: verified.balanceUsd });
+        }
+
+        const cancelRes = await cancelPendingRazorpayTransaction({
+          razorpayOrderId: dep.utr,
+          depositId: dep.id,
+          actorUsername: actor.username,
+          actorRole: actor.role
+        });
+        if (cancelRes.fulfilled) {
+          return errorResponse('Razorpay payment was already captured — wallet balance was credited instead.', 409);
+        }
+        return jsonResponse({ success: true, status: 'REJECTED' });
+      }
+
       const res = await sbRpc<{ success?: boolean; error?: string; status?: string }>('rpc_montage_review_deposit', {
         p_actor_username: actor.username,
         p_deposit_id: depositId,
@@ -94,16 +138,42 @@ export async function POST(request: Request): Promise<Response> {
         return errorResponse('Order ID and valid decision required.', 400);
       }
 
-      if (decision === 'COMPLETED') {
-        const rows = await sbFetch<BuyerOrderDbRow[]>(
-          `/rest/v1/montage_buyer_orders?id=eq.${encodeURIComponent(orderId)}&select=id,product_id,product_name,plan_slot,duration_id,supplier_cost_usd,status,license_key&limit=1`
-        );
-        const ord = Array.isArray(rows) ? rows[0] : null;
-        if (!ord) return errorResponse('Buyer order not found.', 404);
-        if (ord.status !== 'PENDING') {
-          return errorResponse(`Order already processed (${ord.status}).`, 400);
+      const rows = await sbFetch<BuyerOrderDbRow[]>(
+        `/rest/v1/montage_buyer_orders?id=eq.${encodeURIComponent(orderId)}&select=id,product_id,product_name,plan_slot,duration_id,supplier_cost_usd,method,payment_ref,status,license_key&limit=1`
+      );
+      const ord = Array.isArray(rows) ? rows[0] : null;
+      if (!ord) return errorResponse('Buyer order not found.', 404);
+      if (ord.status !== 'PENDING') {
+        return errorResponse(`Order already processed (${ord.status}).`, 400);
+      }
+
+      if (ord.method === 'Razorpay') {
+        if (decision === 'COMPLETED') {
+          const verified = await verifyAndFulfillRazorpayPayment({
+            razorpayOrderId: ord.payment_ref || '',
+            verifyMode: 'sync',
+            actorUsername: actor.username,
+            actorRole: actor.role
+          });
+          if (!verified.fulfilled) {
+            return errorResponse(verified.error || 'Razorpay payment has not been captured yet.', 409);
+          }
+          return jsonResponse({ success: true, status: 'COMPLETED', key: verified.order?.key || '' });
         }
 
+        const cancelRes = await cancelPendingRazorpayTransaction({
+          razorpayOrderId: ord.payment_ref,
+          orderId: ord.id,
+          actorUsername: actor.username,
+          actorRole: actor.role
+        });
+        if (cancelRes.fulfilled) {
+          return errorResponse('Razorpay payment was already captured — order has been fulfilled instead.', 409);
+        }
+        return jsonResponse({ success: true, status: 'REJECTED', key: '' });
+      }
+
+      if (decision === 'COMPLETED') {
         try {
           const fulfilled = await fulfillBuyerOrderOnce(ord, actor.username);
           if (!fulfilled.fulfilled) {

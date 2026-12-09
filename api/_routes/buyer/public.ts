@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { submitDepositRequest } from '../../_lib/depositHelper.js';
 import { roundMoney, type BuyerOrderRecord } from '../../_lib/portalConfig.js';
 import { createRazorpayOrder, loadRazorpaySettings } from '../../_lib/razorpay.js';
-import { verifyAndFulfillRazorpayPayment } from '../../_lib/razorpayFulfill.js';
+import { cancelPendingRazorpayTransaction, verifyAndFulfillRazorpayPayment } from '../../_lib/razorpayFulfill.js';
 import {
   errorResponse,
   HttpError,
@@ -49,7 +49,7 @@ interface BuyerOrderFullRow {
 export async function POST(request: Request): Promise<Response> {
   try {
     const body = await readJsonBody<{
-      action?: 'verify' | 'reset_hwid' | 'order' | 'deposit' | 'verify_razorpay' | 'sync_razorpay' | 'track_order';
+      action?: 'verify' | 'reset_hwid' | 'order' | 'deposit' | 'verify_razorpay' | 'sync_razorpay' | 'cancel_razorpay' | 'track_order';
       orderId?: string;
       licenseKey?: string;
       productId?: string;
@@ -136,6 +136,18 @@ export async function POST(request: Request): Promise<Response> {
         methodRaw: typeof body.method === 'string' ? body.method.trim() : 'RAZORPAY',
         metadataKind: 'buyer_deposit'
       });
+    }
+
+    if (body.action === 'cancel_razorpay') {
+      const actor = await resolveSessionAccount(request);
+      if (!actor) return errorResponse('Unauthorized: Sign in required.', 401);
+      const cancelRes = await cancelPendingRazorpayTransaction({
+        razorpayOrderId: body.razorpay_order_id || body.razorpayOrderId,
+        orderId: body.orderId,
+        actorUsername: actor.username,
+        actorRole: actor.role
+      });
+      return jsonResponse({ success: true, ...cancelRes });
     }
 
     if (body.action === 'verify_razorpay' || body.action === 'sync_razorpay') {

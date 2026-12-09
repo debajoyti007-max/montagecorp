@@ -152,7 +152,7 @@ export async function verifyAndFulfillRazorpayPayment(params: {
     throw new HttpError('Forbidden: Cannot verify another account transaction.', 403);
   }
 
-  const cfg = await loadRazorpaySettings();
+  const cfg = await loadRazorpaySettings(true);
   let paymentEntity: RazorpayPaymentEntity | null = params.webhookPaymentEntity ?? null;
   let rzpPaymentId = (params.razorpayPaymentId || paymentEntity?.id || '').trim();
 
@@ -330,4 +330,128 @@ export async function verifyAndFulfillRazorpayPayment(params: {
     balanceUsd,
     razorpayStatus: 'captured'
   };
+}
+
+export async function cancelPendingRazorpayTransaction(params: {
+  razorpayOrderId?: string;
+  depositId?: string;
+  orderId?: string;
+  actorUsername: string;
+  actorRole: string;
+}): Promise<{
+  cancelled: boolean;
+  fulfilled: boolean;
+  alreadyCompleted?: boolean;
+  kind?: 'buyer_order' | 'deposit';
+  order?: BuyerOrderRecord;
+  balanceUsd?: number;
+}> {
+  const isPrivileged = params.actorRole === 'owner' || params.actorRole === 'admin';
+  const rzpOrderId = (params.razorpayOrderId || '').trim();
+  const depId = (params.depositId || '').trim();
+  const ordId = (params.orderId || '').trim().toUpperCase();
+
+  let kind: 'buyer_order' | 'deposit' | null = null;
+  let internalKey = '';
+  let rowId = '';
+  let ownerUsername = '';
+  let status = '';
+  let resolvedRzpId = rzpOrderId;
+
+  if (rzpOrderId) {
+    const target = await resolveTargetByRazorpayOrder(rzpOrderId);
+    if (target) {
+      kind = target.kind;
+      internalKey = target.internalId;
+      ownerUsername = target.username;
+    }
+  }
+
+  if ((!kind || kind === 'deposit') && (depId || (kind === 'deposit' && internalKey))) {
+    const filter = depId
+      ? `id=eq.${encodeURIComponent(depId)}`
+      : `payment_id=eq.${encodeURIComponent(internalKey)}`;
+    const deps = await sbFetch<DepositDb[]>(
+      `/rest/v1/montage_deposits?${filter}&select=id,payment_id,username,credit_usd,payable_inr,utr,status&limit=1`
+    );
+    const dep = Array.isArray(deps) ? deps[0] : null;
+    if (dep) {
+      kind = 'deposit';
+      rowId = dep.id;
+      internalKey = dep.payment_id;
+      ownerUsername = dep.username;
+      status = dep.status;
+      resolvedRzpId = resolvedRzpId || (dep.utr?.startsWith('order_') ? dep.utr : '');
+    }
+  }
+
+  if ((!kind || kind === 'buyer_order') && (ordId || (kind === 'buyer_order' && internalKey))) {
+    const filter = `id=eq.${encodeURIComponent(ordId || internalKey)}`;
+    const ords = await sbFetch<BuyerOrderFullDb[]>(
+      `/rest/v1/montage_buyer_orders?${filter}&select=id,buyer_username,buyer_email,product_id,product_name,plan_slot,duration_id,supplier_cost_usd,amount_usd,amount_inr,method,payment_ref,status,license_key,created_at&limit=1`
+    );
+    const ord = Array.isArray(ords) ? ords[0] : null;
+    if (ord) {
+      kind = 'buyer_order';
+      rowId = ord.id;
+      internalKey = ord.id;
+      ownerUsername = ord.buyer_username;
+      status = ord.status;
+      resolvedRzpId = resolvedRzpId || (ord.payment_ref?.startsWith('order_') ? ord.payment_ref : '');
+    }
+  }
+
+  if (!kind || !rowId) {
+    return { cancelled: true, fulfilled: false };
+  }
+
+  if (!isPrivileged && ownerUsername.toLowerCase() !== params.actorUsername.toLowerCase()) {
+    throw new HttpError('Forbidden: Cannot cancel another account checkout.', 403);
+  }
+
+  if (status === 'COMPLETED') {
+    return { cancelled: false, fulfilled: true, alreadyCompleted: true, kind };
+  }
+
+  if (status === 'PENDING' && resolvedRzpId.startsWith('order_')) {
+    const items = await fetchRazorpayOrderPayments(resolvedRzpId).catch(() => []);
+    const captured = items.find((p) => p.status === 'captured');
+    if (captured) {
+      const fulfilled = await verifyAndFulfillRazorpayPayment({
+        razorpayOrderId: resolvedRzpId,
+        razorpayPaymentId: captured.id,
+        verifyMode: 'sync',
+        actorUsername: params.actorUsername,
+        actorRole: params.actorRole
+      });
+      return {
+        cancelled: false,
+        fulfilled: fulfilled.fulfilled,
+        kind: fulfilled.kind,
+        order: fulfilled.order,
+        balanceUsd: fulfilled.balanceUsd
+      };
+    }
+  }
+
+  if (kind === 'deposit') {
+    await sbFetch(`/rest/v1/montage_deposits?id=eq.${encodeURIComponent(rowId)}`, {
+      method: 'DELETE',
+      headers: { Prefer: 'return=minimal' }
+    });
+  } else {
+    await sbFetch(`/rest/v1/montage_buyer_orders?id=eq.${encodeURIComponent(rowId)}`, {
+      method: 'DELETE',
+      headers: { Prefer: 'return=minimal' }
+    });
+  }
+
+  if (resolvedRzpId) {
+    await sbFetch(`/rest/v1/montage_idempotency?idem_key=eq.${encodeURIComponent(`rzp_order:${resolvedRzpId}`)}`, {
+      method: 'DELETE',
+      headers: { Prefer: 'return=minimal' }
+    }).catch(() => {});
+  }
+
+  return { cancelled: true, fulfilled: false, kind };
 }

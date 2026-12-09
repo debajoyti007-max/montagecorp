@@ -99,15 +99,15 @@ export interface BuyerOrderRecord {
 }
 
 export const DEPOSIT_TIERS: DepositTier[] = [
-  { id: 'tier-1', payUsd: 1, creditUsd: 3, bonusBadge: '+200%' },
-  { id: 'tier-2', payUsd: 2, creditUsd: 6, bonusBadge: '+200%' },
-  { id: 'tier-3', payUsd: 3, creditUsd: 9, bonusBadge: '+200%' },
-  { id: 'tier-4', payUsd: 4, creditUsd: 12, bonusBadge: '+200%' },
-  { id: 'tier-5', payUsd: 5, creditUsd: 15, bonusBadge: '+200%' },
-  { id: 'tier-10', payUsd: 10, creditUsd: 30, bonusBadge: '+200%' },
-  { id: 'tier-15', payUsd: 15, creditUsd: 45, bonusBadge: '+200%' },
-  { id: 'tier-20', payUsd: 20, creditUsd: 60, bonusBadge: '+200%' },
-  { id: 'tier-25', payUsd: 25, creditUsd: 77, bonusBadge: '+200%' }
+  { id: 'tier-1', payUsd: 1, creditUsd: 1, bonusBadge: '1:1 CREDIT' },
+  { id: 'tier-2', payUsd: 2, creditUsd: 2, bonusBadge: '1:1 CREDIT' },
+  { id: 'tier-3', payUsd: 3, creditUsd: 3, bonusBadge: '1:1 CREDIT' },
+  { id: 'tier-4', payUsd: 4, creditUsd: 4, bonusBadge: '1:1 CREDIT' },
+  { id: 'tier-5', payUsd: 5, creditUsd: 5, bonusBadge: '1:1 CREDIT' },
+  { id: 'tier-10', payUsd: 10, creditUsd: 10, bonusBadge: '1:1 CREDIT' },
+  { id: 'tier-15', payUsd: 15, creditUsd: 15, bonusBadge: '1:1 CREDIT' },
+  { id: 'tier-20', payUsd: 20, creditUsd: 20, bonusBadge: '1:1 CREDIT' },
+  { id: 'tier-25', payUsd: 25, creditUsd: 25, bonusBadge: '1:1 CREDIT' }
 ];
 
 export const BUYER_DEPOSIT_TIERS: DepositTier[] = [

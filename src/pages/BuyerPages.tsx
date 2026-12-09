@@ -12,6 +12,7 @@ import type {
 import {
   isRazorpayReady,
   openRazorpayCheckout,
+  RazorpayCancelledError,
   type RazorpayCheckoutSession,
   type RazorpaySuccessResponse
 } from '../utils/razorpay.ts';
@@ -28,6 +29,7 @@ export const BuyerStoreView: React.FC<{
   userBalanceUsd?: number;
   userDiscountPercent?: number;
   canBuyWithCredits?: boolean;
+  isOwner?: boolean;
   initialSelection?: PendingPurchaseIntent | null;
   onConsumeInitialSelection?: () => void;
   onRequireLogin: (intent: PendingPurchaseIntent) => void;
@@ -38,6 +40,7 @@ export const BuyerStoreView: React.FC<{
     method: string;
   }) => Promise<{ order: BuyerOrderRecord; razorpay?: RazorpayCheckoutSession; remainingBalanceUsd?: number } | null>;
   onVerifyRazorpay: (payload: RazorpaySuccessResponse) => Promise<BuyerOrderRecord | null>;
+  onCancelRazorpay?: (params: { orderId?: string; razorpayOrderId?: string }) => Promise<void>;
   onNavigateOrders?: () => void;
   onNavigateWallet?: () => void;
   onNotify: (kind: 'success' | 'error' | 'info', msg: string) => void;
@@ -51,11 +54,13 @@ export const BuyerStoreView: React.FC<{
   userBalanceUsd = 0,
   userDiscountPercent = 0,
   canBuyWithCredits = true,
+  isOwner = false,
   initialSelection,
   onConsumeInitialSelection,
   onRequireLogin,
   onPlaceOrder,
   onVerifyRazorpay,
+  onCancelRazorpay,
   onNavigateOrders,
   onNavigateWallet,
   onNotify
@@ -73,9 +78,10 @@ export const BuyerStoreView: React.FC<{
   const rzpReady = isRazorpayReady(razorpay);
   const discountFactor =
     isAuthenticated && userDiscountPercent > 0 ? (100 - Math.min(90, Math.max(0, userDiscountPercent))) / 100 : 1;
-  const effPriceUsd = selected ? Math.round(selected.priceUsd * discountFactor * 100) / 100 : 0;
-  const effPriceInr = Math.max(1, Math.round(effPriceUsd * Math.max(1, system.usdtToInrRate)));
-  const hasEnoughCredits = isAuthenticated && canBuyWithCredits && userBalanceUsd >= effPriceUsd;
+  const effPriceUsd = selected ? (isOwner ? 0 : Math.round(selected.priceUsd * discountFactor * 100) / 100) : 0;
+  const effPriceInr = effPriceUsd > 0 ? Math.max(1, Math.round(effPriceUsd * Math.max(1, system.usdtToInrRate))) : 0;
+  const hasEnoughCredits = isOwner || (isAuthenticated && canBuyWithCredits && userBalanceUsd >= effPriceUsd);
+  const ownerFreeOrder = isOwner || effPriceUsd <= 0;
 
   useEscapeKey(Boolean(popupProduct), () => setPopupProduct(null));
   useEscapeKey(Boolean(selected), () => setSelected(null));
@@ -89,13 +95,13 @@ export const BuyerStoreView: React.FC<{
     const prod = active.find((p) => p.id === initialSelection.productId);
     const variant = prod?.variants.find((v) => v.slot === initialSelection.planSlot) ?? prod?.variants[0];
     if (prod && variant) {
-      const initEffPrice = Math.round(variant.priceUsd * discountFactor * 100) / 100;
-      setMethod(canBuyWithCredits && userBalanceUsd >= initEffPrice ? 'WALLET' : 'RAZORPAY');
+      const initEffPrice = isOwner ? 0 : Math.round(variant.priceUsd * discountFactor * 100) / 100;
+      setMethod(isOwner || initEffPrice <= 0 || (canBuyWithCredits && userBalanceUsd >= initEffPrice) ? 'WALLET' : 'RAZORPAY');
       setSelected({ product: prod, planSlot: variant.slot, priceUsd: variant.priceUsd });
       setPopupProduct(null);
     }
     onConsumeInitialSelection?.();
-  }, [isAuthenticated, initialSelection, active, onConsumeInitialSelection, canBuyWithCredits, userBalanceUsd, discountFactor]);
+  }, [isAuthenticated, isOwner, initialSelection, active, onConsumeInitialSelection, canBuyWithCredits, userBalanceUsd, discountFactor]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -116,8 +122,8 @@ export const BuyerStoreView: React.FC<{
       });
       return;
     }
-    const planEffPrice = Math.round(priceUsd * discountFactor * 100) / 100;
-    setMethod(canBuyWithCredits && userBalanceUsd >= planEffPrice ? 'WALLET' : 'RAZORPAY');
+    const planEffPrice = isOwner ? 0 : Math.round(priceUsd * discountFactor * 100) / 100;
+    setMethod(isOwner || planEffPrice <= 0 || (canBuyWithCredits && userBalanceUsd >= planEffPrice) ? 'WALLET' : 'RAZORPAY');
     setPopupProduct(null);
     setSelected({ product: prod, planSlot: slot, priceUsd });
   };
@@ -148,6 +154,8 @@ export const BuyerStoreView: React.FC<{
     }
 
     setBusy(true);
+    let pendingOrderId = '';
+    let pendingRzpOrderId = '';
     try {
       const res = await onPlaceOrder({
         productId: selected.product.id,
@@ -158,6 +166,8 @@ export const BuyerStoreView: React.FC<{
       if (!res) return;
 
       if (method === 'RAZORPAY' && res.razorpay) {
+        pendingOrderId = res.order.id;
+        pendingRzpOrderId = res.razorpay.orderId;
         setReceipt(res.order);
         setSelected(null);
         const paymentResult = await openRazorpayCheckout(res.razorpay);
@@ -170,7 +180,15 @@ export const BuyerStoreView: React.FC<{
         setSelected(null);
       }
     } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Checkout cancelled or failed');
+      if (err instanceof RazorpayCancelledError) {
+        if (pendingOrderId || pendingRzpOrderId) {
+          await onCancelRazorpay?.({ orderId: pendingOrderId, razorpayOrderId: pendingRzpOrderId });
+        }
+        setReceipt(null);
+        onNotify('info', 'Razorpay checkout cancelled.');
+      } else {
+        onNotify('error', err instanceof Error ? err.message : 'Checkout cancelled or failed');
+      }
     } finally {
       setBusy(false);
     }
@@ -451,13 +469,13 @@ export const BuyerStoreView: React.FC<{
               <div className="summary-row">
                 <span className="label">Total:</span>
                 <span className="val amber tabular">
-                  {discountFactor < 1 && (
+                  {(isOwner || discountFactor < 1) && (
                     <span style={{ textDecoration: 'line-through', color: 'var(--ink-dim)', marginRight: 6 }}>
                       ${selected.priceUsd.toFixed(2)}
                     </span>
                   )}
                   ${effPriceUsd.toFixed(2)} USDT · ₹{effPriceInr}
-                  {discountFactor < 1 ? ` (-${userDiscountPercent}%)` : ''}
+                  {isOwner ? ' (Owner)' : discountFactor < 1 ? ` (-${userDiscountPercent}%)` : ''}
                 </span>
               </div>
               {method === 'WALLET' && (
@@ -495,9 +513,11 @@ export const BuyerStoreView: React.FC<{
                     Wallet Credits (${userBalanceUsd.toFixed(2)}){hasEnoughCredits ? ' · Instant Key' : ' · Insufficient'}
                   </option>
                 )}
-                <option value="RAZORPAY">
-                  Razorpay (UPI · Cards · Wallets · NetBanking){rzpReady ? '' : ' · Offline'}
-                </option>
+                {!ownerFreeOrder && (
+                  <option value="RAZORPAY">
+                    Razorpay (UPI · Cards · Wallets · NetBanking){rzpReady ? '' : ' · Offline'}
+                  </option>
+                )}
               </select>
             </div>
 
@@ -854,8 +874,9 @@ export const BuyerWalletView: React.FC<{
   onSubmitDeposit: (payload: { tier: DepositTier; method: string }) => Promise<{ razorpay?: RazorpayCheckoutSession } | boolean>;
   onVerifyDeposit: (payload: RazorpaySuccessResponse) => Promise<boolean>;
   onSyncDeposit?: (razorpayOrderId: string) => Promise<boolean>;
+  onCancelDeposit?: (razorpayOrderId: string) => Promise<void>;
   onNotify?: (kind: 'success' | 'error' | 'info', msg: string) => void;
-}> = ({ balanceUsd, tiers, system, razorpay, deposits, canAddCredits = true, onSubmitDeposit, onVerifyDeposit, onSyncDeposit, onNotify }) => {
+}> = ({ balanceUsd, tiers, system, razorpay, deposits, canAddCredits = true, onSubmitDeposit, onVerifyDeposit, onSyncDeposit, onCancelDeposit, onNotify }) => {
   if (!canAddCredits) {
     return (
       <div className="narrow-shell">
@@ -882,6 +903,7 @@ export const BuyerWalletView: React.FC<{
       onSubmitDeposit={onSubmitDeposit}
       onVerifyDeposit={onVerifyDeposit}
       onSyncDeposit={onSyncDeposit}
+      onCancelDeposit={onCancelDeposit}
       onNotify={onNotify}
     />
   );

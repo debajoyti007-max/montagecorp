@@ -139,10 +139,14 @@ async function razorpayFetch<T>(
 
   if (!res.ok) {
     const errObj = data.error as Record<string, unknown> | undefined;
-    const msg =
+    const rawMsg =
       (errObj && typeof errObj.description === 'string' && errObj.description) ||
       (typeof data.message === 'string' && data.message) ||
       `Razorpay API request failed (HTTP ${res.status}).`;
+    const msg =
+      res.status === 401
+        ? 'Razorpay API authentication failed — check Key ID and Key Secret in Gateway Settings.'
+        : rawMsg;
     throw new HttpError(msg, res.status >= 400 && res.status < 500 && res.status !== 401 ? 400 : 500);
   }
 
@@ -160,7 +164,7 @@ export async function createRazorpayOrder(params: {
   status: string;
   keyId: string;
 }> {
-  const cfg = await loadRazorpaySettings();
+  const cfg = await loadRazorpaySettings(true);
   if (!cfg.enabled || !cfg.keyId || !cfg.keySecret) {
     throw new HttpError('Razorpay payment gateway is not enabled or configured.', 400);
   }
@@ -212,7 +216,7 @@ export interface RazorpayPaymentEntity {
 }
 
 export async function fetchRazorpayPayment(paymentId: string): Promise<RazorpayPaymentEntity> {
-  const cfg = await loadRazorpaySettings();
+  const cfg = await loadRazorpaySettings(true);
   if (!cfg.keyId || !cfg.keySecret) {
     throw new Error('Razorpay payment gateway is not configured.');
   }
@@ -220,7 +224,7 @@ export async function fetchRazorpayPayment(paymentId: string): Promise<RazorpayP
 }
 
 export async function fetchRazorpayOrderPayments(orderId: string): Promise<RazorpayPaymentEntity[]> {
-  const cfg = await loadRazorpaySettings();
+  const cfg = await loadRazorpaySettings(true);
   if (!cfg.keyId || !cfg.keySecret) {
     throw new Error('Razorpay payment gateway is not configured.');
   }

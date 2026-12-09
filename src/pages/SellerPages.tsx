@@ -386,8 +386,9 @@ export const AddBalanceView: React.FC<{
   onSubmitDeposit: (payload: { tier: DepositTier; method: string }) => Promise<{ razorpay?: RazorpayCheckoutSession } | boolean>;
   onVerifyDeposit: (payload: RazorpaySuccessResponse) => Promise<boolean>;
   onSyncDeposit?: (razorpayOrderId: string) => Promise<boolean>;
+  onCancelDeposit?: (razorpayOrderId: string) => Promise<void>;
   onNotify?: (kind: 'success' | 'error' | 'info', msg: string) => void;
-}> = ({ tiers, system, razorpay, deposits, onSubmitDeposit, onVerifyDeposit, onSyncDeposit, onNotify }) => (
+}> = ({ tiers, system, razorpay, deposits, onSubmitDeposit, onVerifyDeposit, onSyncDeposit, onCancelDeposit, onNotify }) => (
   <WalletDepositSection
     title="ADD BALANCE"
     tiers={tiers}
@@ -397,6 +398,7 @@ export const AddBalanceView: React.FC<{
     onSubmitDeposit={onSubmitDeposit}
     onVerifyDeposit={onVerifyDeposit}
     onSyncDeposit={onSyncDeposit}
+    onCancelDeposit={onCancelDeposit}
     onNotify={onNotify}
   />
 );

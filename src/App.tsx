@@ -420,6 +420,7 @@ export const App: React.FC = () => {
                 ? currentUser.role === 'owner' || currentUser.role === 'admin' || currentUser.permissions.generateKeys
                 : false
             }
+            isOwner={currentUser?.role === 'owner'}
             initialSelection={hasSession ? pendingPurchase : null}
             onConsumeInitialSelection={() => setPendingPurchase(null)}
             onRequireLogin={(intent) => openLoginWithIntent(intent)}
@@ -456,6 +457,14 @@ export const App: React.FC = () => {
               } catch (err) {
                 notify('error', err instanceof Error ? err.message : 'Razorpay verification failed');
                 return null;
+              }
+            }}
+            onCancelRazorpay={async (params) => {
+              try {
+                await portalApi.cancelBuyerRazorpay(params);
+                await refreshPortal(true, true);
+              } catch {
+                // Non-fatal if background cancel fails
               }
             }}
             onNavigateOrders={() => setActivePage('buyer-orders')}
@@ -512,6 +521,14 @@ export const App: React.FC = () => {
               } catch (err) {
                 notify('error', err instanceof Error ? err.message : 'Status check failed');
                 return false;
+              }
+            }}
+            onCancelDeposit={async (razorpayOrderId) => {
+              try {
+                await portalApi.cancelBuyerRazorpay({ razorpayOrderId });
+                await refreshPortal(true, true);
+              } catch {
+                // Non-fatal
               }
             }}
             onNotify={notify}
@@ -634,6 +651,14 @@ export const App: React.FC = () => {
               } catch (err) {
                 notify('error', err instanceof Error ? err.message : 'Status check failed');
                 return false;
+              }
+            }}
+            onCancelDeposit={async (razorpayOrderId) => {
+              try {
+                await portalApi.cancelDepositRazorpay(razorpayOrderId);
+                await refreshPortal(true, true);
+              } catch {
+                // Non-fatal
               }
             }}
             onNotify={notify}
@@ -864,8 +889,8 @@ export const App: React.FC = () => {
                 onReviewDeposit={async (depositId, decision) => {
                   try {
                     await portalApi.reviewDeposit({ depositId, decision });
-                    await refreshPortal();
-                    notify('success', `Deposit ${decision.toLowerCase()}`);
+                    await refreshPortal(true, true);
+                    notify('success', decision === 'COMPLETED' ? 'Razorpay verified & credited!' : 'Deposit cancelled');
                   } catch (err) {
                     notify('error', err instanceof Error ? err.message : 'Failed');
                   }
@@ -873,8 +898,8 @@ export const App: React.FC = () => {
                 onReviewOrder={async (orderId, decision) => {
                   try {
                     const res = await portalApi.reviewBuyerOrder({ orderId, decision });
-                    await refreshPortal();
-                    notify('success', res.key ? `Issued ${res.key}` : `Order ${decision.toLowerCase()}`);
+                    await refreshPortal(true, true);
+                    notify('success', res.key ? `Issued ${res.key}` : decision === 'COMPLETED' ? 'Verified & fulfilled!' : 'Order cancelled');
                   } catch (err) {
                     notify('error', err instanceof Error ? err.message : 'Failed');
                   }

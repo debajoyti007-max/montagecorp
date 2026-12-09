@@ -1,5 +1,5 @@
 import { submitDepositRequest } from '../_lib/depositHelper.js';
-import { verifyAndFulfillRazorpayPayment } from '../_lib/razorpayFulfill.js';
+import { cancelPendingRazorpayTransaction, verifyAndFulfillRazorpayPayment } from '../_lib/razorpayFulfill.js';
 import { errorResponse, HttpError, jsonResponse, readJsonBody, resolveSessionAccount } from '../_lib/supabase.js';
 
 export async function POST(request: Request): Promise<Response> {
@@ -14,7 +14,7 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     const body = await readJsonBody<{
-      action?: 'create' | 'verify_razorpay' | 'sync_razorpay';
+      action?: 'create' | 'verify_razorpay' | 'sync_razorpay' | 'cancel_razorpay';
       tier?: unknown;
       method?: string;
       razorpay_order_id?: string;
@@ -22,6 +22,16 @@ export async function POST(request: Request): Promise<Response> {
       razorpay_signature?: string;
       razorpayOrderId?: string;
     }>(request);
+
+    if (body.action === 'cancel_razorpay') {
+      const orderId = (body.razorpay_order_id || body.razorpayOrderId || '').trim();
+      const res = await cancelPendingRazorpayTransaction({
+        razorpayOrderId: orderId,
+        actorUsername: actor.username,
+        actorRole: actor.role
+      });
+      return jsonResponse({ success: true, ...res });
+    }
 
     if (body.action === 'verify_razorpay' || body.action === 'sync_razorpay') {
       const orderId = (body.razorpay_order_id || body.razorpayOrderId || '').trim();

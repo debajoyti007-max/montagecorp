@@ -119,7 +119,7 @@ export const AdminOverviewView: React.FC<{
         </button>
         <button type="button" className="btn-ghost" style={{ height: 46, justifyContent: 'center' }} onClick={() => onNavigate('admin-settings')}>
           <CodeIcon size={15} />
-          <span>Gateway &amp; UPI</span>
+          <span>Gateway &amp; Razorpay</span>
         </button>
       </div>
 
@@ -766,7 +766,7 @@ export const AdminDepositsView: React.FC<{
       </h1>
     </div>
     <div className="cyber-frame" style={{ marginBottom: 16 }}>
-      <strong style={{ fontSize: 13, display: 'block', marginBottom: 10 }}>Seller Wallet Deposits</strong>
+      <strong style={{ fontSize: 13, display: 'block', marginBottom: 10 }}>Wallet Credit Deposits</strong>
       {deposits.length === 0 ? (
         <div style={{ textAlign: 'center', padding: 20, fontSize: 13, color: 'var(--ink-dim)' }}>No deposits submitted.</div>
       ) : (
@@ -785,10 +785,10 @@ export const AdminDepositsView: React.FC<{
               {d.status === 'PENDING' && (
                 <div style={{ display: 'flex', gap: 6 }}>
                   <button type="button" className="btn-emerald" style={{ width: 'auto', height: 32, padding: '0 12px', fontSize: 11 }} onClick={() => onReviewDeposit(d.id, 'COMPLETED')}>
-                    Approve
+                    {d.method === 'Razorpay' ? 'Verify Razorpay' : 'Approve'}
                   </button>
                   <button type="button" className="btn-danger-outline" onClick={() => onReviewDeposit(d.id, 'REJECTED')}>
-                    Reject
+                    {d.method === 'Razorpay' ? 'Cancel' : 'Reject'}
                   </button>
                 </div>
               )}
@@ -822,10 +822,10 @@ export const AdminDepositsView: React.FC<{
               {o.status === 'PENDING' && (
                 <div style={{ display: 'flex', gap: 6 }}>
                   <button type="button" className="btn-emerald" style={{ width: 'auto', height: 32, padding: '0 12px', fontSize: 11 }} onClick={() => onReviewOrder(o.id, 'COMPLETED')}>
-                    Approve &amp; Mint
+                    {o.method === 'Razorpay' ? 'Verify Razorpay' : 'Approve & Mint'}
                   </button>
                   <button type="button" className="btn-danger-outline" onClick={() => onReviewOrder(o.id, 'REJECTED')}>
-                    Reject
+                    {o.method === 'Razorpay' ? 'Cancel' : 'Reject'}
                   </button>
                 </div>
               )}

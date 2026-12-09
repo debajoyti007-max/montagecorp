@@ -355,8 +355,21 @@ export async function loadSystemConfig(bypassCache = false): Promise<SystemConfi
     return { ...DEFAULT_SYSTEM_CONFIG };
   }
   return {
-    ...DEFAULT_SYSTEM_CONFIG,
-    ...stored
+    brandName:
+      typeof stored.brandName === 'string' && stored.brandName.trim()
+        ? stored.brandName.trim()
+        : DEFAULT_SYSTEM_CONFIG.brandName,
+    apiBaseUrl: typeof stored.apiBaseUrl === 'string' ? stored.apiBaseUrl.trim() : DEFAULT_SYSTEM_CONFIG.apiBaseUrl,
+    usdtToInrRate:
+      typeof stored.usdtToInrRate === 'number' && Number.isFinite(stored.usdtToInrRate) && stored.usdtToInrRate > 0
+        ? roundMoney(stored.usdtToInrRate)
+        : DEFAULT_SYSTEM_CONFIG.usdtToInrRate,
+    allowBuyerSelfHwidReset:
+      typeof stored.allowBuyerSelfHwidReset === 'boolean'
+        ? stored.allowBuyerSelfHwidReset
+        : DEFAULT_SYSTEM_CONFIG.allowBuyerSelfHwidReset,
+    maintenanceMode:
+      typeof stored.maintenanceMode === 'boolean' ? stored.maintenanceMode : DEFAULT_SYSTEM_CONFIG.maintenanceMode
   };
 }
 

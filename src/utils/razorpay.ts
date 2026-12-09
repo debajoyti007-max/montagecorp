@@ -11,6 +11,14 @@ export interface RazorpayCheckoutSession {
   prefill?: { name?: string; email?: string };
 }
 
+export class RazorpayCancelledError extends Error {
+  readonly cancelled = true;
+  constructor() {
+    super('Razorpay checkout cancelled.');
+    this.name = 'RazorpayCancelledError';
+  }
+}
+
 export interface RazorpaySuccessResponse {
   razorpay_order_id: string;
   razorpay_payment_id: string;
@@ -125,7 +133,7 @@ export async function openRazorpayCheckout(session: RazorpayCheckoutSession): Pr
       },
       modal: {
         ondismiss: () => {
-          finishReject(new Error('Razorpay checkout cancelled.'));
+          finishReject(new RazorpayCancelledError());
         }
       }
     });

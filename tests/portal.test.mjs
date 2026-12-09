@@ -45,12 +45,12 @@ function loadEnvLocalIfPresent() {
 test('deposit tier resolution and USD/INR conversion math', () => {
   const tier1 = resolveTierForDeposit({ id: 'tier-1', payUsd: 1, creditUsd: 999999 });
   assert.ok(tier1);
-  assert.equal(tier1.creditUsd, 3);
-  assert.deepEqual(computeDepositAmounts(tier1, 90), { payUsd: 1, creditUsd: 3, payableInr: 90 });
+  assert.equal(tier1.creditUsd, 1);
+  assert.deepEqual(computeDepositAmounts(tier1, 90), { payUsd: 1, creditUsd: 1, payableInr: 90 });
 
   const tier25 = DEPOSIT_TIERS.find((t) => t.id === 'tier-25');
   assert.ok(tier25);
-  assert.deepEqual(computeDepositAmounts(tier25, 90), { payUsd: 25, creditUsd: 77, payableInr: 2250 });
+  assert.deepEqual(computeDepositAmounts(tier25, 90), { payUsd: 25, creditUsd: 25, payableInr: 2250 });
 
   assert.equal(resolveTierForDeposit({ id: 'invalid', payUsd: 999 }), null);
 });
@@ -1236,8 +1236,8 @@ test('Buyer permissions mapping isolates reseller-only flags and resolves 1:1 BU
   assert.equal(configuredBuyer.deviceReset, true);
   assert.equal(configuredBuyer.apiAccess, false);
 
-  // Buyers cannot resolve reseller +200% bonus tiers, only 1:1 BUYER_DEPOSIT_TIERS
-  assert.equal(resolveTierForDeposit({ id: 'tier-1', payUsd: 1, creditUsd: 3 }, 'buyer'), null);
+  // Buyers cannot resolve reseller tiers, only BUYER_DEPOSIT_TIERS
+  assert.equal(resolveTierForDeposit({ id: 'tier-1', payUsd: 1, creditUsd: 1 }, 'buyer'), null);
   const buyerTier5 = resolveTierForDeposit({ id: 'buyer-tier-5', payUsd: 5, creditUsd: 999 }, 'buyer');
   assert.ok(buyerTier5);
   assert.equal(BUYER_DEPOSIT_TIERS.length, 6);
@@ -1563,5 +1563,212 @@ test('Buyer Razorpay credit deposit, verify_razorpay wallet credit, WALLET insta
     restoreEnv('RAZORPAY_KEY_SECRET', prevRzpSec);
     restoreEnv('SUPPLIER_API_URL', prevSupUrl);
     restoreEnv('SUPPLIER_API_TOKEN', prevSupTok);
+  }
+});
+
+test('Admin review_deposit/review_order block unpaid Razorpay bypass, loadSystemConfig strips legacy UPI fields, and cancel_razorpay removes abandoned drafts', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevUrl = process.env.SUPABASE_URL;
+  const prevKey = process.env.SUPABASE_SECRET_KEY;
+  const prevRzpEn = process.env.RAZORPAY_ENABLED;
+  const prevRzpId = process.env.RAZORPAY_KEY_ID;
+  const prevRzpSec = process.env.RAZORPAY_KEY_SECRET;
+
+  process.env.SUPABASE_URL = 'https://mock-sb.supabase.co';
+  process.env.SUPABASE_SECRET_KEY = 'mock-secret-key-value';
+  process.env.RAZORPAY_ENABLED = 'true';
+  process.env.RAZORPAY_KEY_ID = 'rzp_test_GuardKey123';
+  process.env.RAZORPAY_KEY_SECRET = 'sec_test_GuardSecret123';
+
+  let deletedDeposit = false;
+  let deletedOrder = false;
+  let depositPaid = false;
+
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    const method = (init.method || 'GET').toUpperCase();
+
+    if (u.includes('/rest/v1/montage_sessions')) {
+      return new Response(
+        JSON.stringify([{
+          username: 'root_owner',
+          account: {
+            id: 'owner-uuid',
+            username: 'root_owner',
+            email: 'owner@montage.test',
+            role: 'owner',
+            balance_usd: 0,
+            uplink: 'system',
+            status: 'ACTIVE',
+            permissions: {}
+          }
+        }]),
+        { status: 200 }
+      );
+    }
+    if (u.includes('/rest/v1/montage_config')) {
+      return new Response(
+        JSON.stringify([
+          {
+            key: 'system_settings',
+            value: {
+              brandName: 'MONTAGE',
+              usdtToInrRate: 90,
+              upiId: 'legacy@ybl',
+              trc20Address: 'TLEGACY'
+            }
+          }
+        ]),
+        { status: 200 }
+      );
+    }
+    if (u.includes('/rest/v1/montage_products')) {
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+    if (u.includes('/rest/v1/montage_idempotency?idem_key=eq.')) {
+      const key = decodeURIComponent(u.split('idem_key=eq.')[1].split('&')[0]);
+      if (method === 'DELETE') return new Response(null, { status: 204 });
+      if (key === 'rzp_order:order_UnpaidDep') {
+        return new Response(
+          JSON.stringify([{ idem_key: key, response_json: { kind: 'deposit', internalId: 'MC_DEP_UNPAID', amountPaise: 9000, username: 'root_owner' } }]),
+          { status: 200 }
+        );
+      }
+      if (key === 'rzp_order:order_UnpaidOrd') {
+        return new Response(
+          JSON.stringify([{ idem_key: key, response_json: { kind: 'buyer_order', internalId: 'MC_ORD_UNPAID', amountPaise: 18000, username: 'buyer_u' } }]),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+    if (u.includes('/rest/v1/montage_buyer_orders?payment_ref=') || u.includes('/rest/v1/montage_deposits?utr=')) {
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+    if (u.includes('/rest/v1/montage_deposits')) {
+      if (method === 'DELETE') {
+        deletedDeposit = true;
+        return new Response(null, { status: 204 });
+      }
+      return new Response(
+        JSON.stringify([{
+          id: 'dep-uuid-unpaid',
+          payment_id: 'MC_DEP_UNPAID',
+          username: 'root_owner',
+          credit_usd: 1,
+          payable_inr: 90,
+          method: 'Razorpay',
+          utr: 'order_UnpaidDep',
+          status: 'PENDING'
+        }]),
+        { status: 200 }
+      );
+    }
+    if (u.includes('/rest/v1/montage_buyer_orders')) {
+      if (method === 'DELETE') {
+        deletedOrder = true;
+        return new Response(null, { status: 204 });
+      }
+      return new Response(
+        JSON.stringify([{
+          id: 'MC_ORD_UNPAID',
+          buyer_username: 'buyer_u',
+          product_id: 'p1',
+          product_name: 'TestApp',
+          plan_slot: '1 Day',
+          duration_id: 1,
+          amount_inr: 180,
+          method: 'Razorpay',
+          payment_ref: 'order_UnpaidOrd',
+          status: 'PENDING',
+          license_key: 'PENDING_REVIEW'
+        }]),
+        { status: 200 }
+      );
+    }
+    if (u.includes('/rest/v1/montage_accounts?role=eq.owner')) {
+      return new Response(JSON.stringify([{ username: 'root_owner' }]), { status: 200 });
+    }
+    if (u.includes('/rest/v1/montage_accounts?username=eq.')) {
+      return new Response(JSON.stringify([{ balance_usd: 1 }]), { status: 200 });
+    }
+    if (u.includes('/rest/v1/rpc/rpc_montage_review_deposit')) {
+      return new Response(JSON.stringify({ success: true, status: 'COMPLETED', newBalanceUsd: 1 }), { status: 200 });
+    }
+    if (u.includes('/orders/order_UnpaidDep/payments')) {
+      return new Response(
+        JSON.stringify({
+          items: depositPaid
+            ? [{ id: 'pay_NowCaptured', order_id: 'order_UnpaidDep', amount: 9000, currency: 'INR', status: 'captured' }]
+            : []
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.includes('/orders/order_UnpaidOrd/payments')) {
+      return new Response(JSON.stringify({ items: [] }), { status: 200 });
+    }
+    return new Response(JSON.stringify([]), { status: 200 });
+  };
+
+  try {
+    // 1. loadSystemConfig strips legacy upiId/trc20Address even if present in DB
+    const pubRes = await routerGet(new Request('https://montage.test/api/router?route=portal/public'));
+    assert.equal(pubRes.status, 200);
+    const pubJson = await pubRes.json();
+    assert.equal('upiId' in pubJson.system, false);
+    assert.equal('trc20Address' in pubJson.system, false);
+
+    // 2. Admin review_deposit (COMPLETED) blocks unpaid Razorpay deposit -> 409
+    const depBypassRes = await routerPost(
+      new Request('https://montage.test/api/router?route=admin/action', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer owner-tok' },
+        body: JSON.stringify({ type: 'review_deposit', depositId: 'dep-uuid-unpaid', decision: 'COMPLETED' })
+      })
+    );
+    assert.equal(depBypassRes.status, 409);
+
+    // 3. Admin review_order (COMPLETED) blocks unpaid Razorpay order -> 409
+    const ordBypassRes = await routerPost(
+      new Request('https://montage.test/api/router?route=admin/action', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer owner-tok' },
+        body: JSON.stringify({ type: 'review_order', orderId: 'MC_ORD_UNPAID', decision: 'COMPLETED' })
+      })
+    );
+    assert.equal(ordBypassRes.status, 409);
+
+    // 4. Cancelling an abandoned unpaid order removes it cleanly
+    const cancelOrdRes = await routerPost(
+      new Request('https://montage.test/api/router?route=buyer/public', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer owner-tok' },
+        body: JSON.stringify({ action: 'cancel_razorpay', orderId: 'MC_ORD_UNPAID', razorpayOrderId: 'order_UnpaidOrd' })
+      })
+    );
+    assert.equal(cancelOrdRes.status, 200);
+    const cancelOrdBody = await cancelOrdRes.json();
+    assert.equal(cancelOrdBody.cancelled, true);
+    assert.equal(deletedOrder, true);
+
+    // 5. Rejecting/cancelling a captured Razorpay deposit refuses delete and fulfills instead (409 on admin reject)
+    depositPaid = true;
+    const rejectPaidRes = await routerPost(
+      new Request('https://montage.test/api/router?route=admin/action', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer owner-tok' },
+        body: JSON.stringify({ type: 'review_deposit', depositId: 'dep-uuid-unpaid', decision: 'REJECTED' })
+      })
+    );
+    assert.equal(rejectPaidRes.status, 409);
+    assert.equal(deletedDeposit, false);
+  } finally {
+    globalThis.fetch = prevFetch;
+    restoreEnv('SUPABASE_URL', prevUrl);
+    restoreEnv('SUPABASE_SECRET_KEY', prevKey);
+    restoreEnv('RAZORPAY_ENABLED', prevRzpEn);
+    restoreEnv('RAZORPAY_KEY_ID', prevRzpId);
+    restoreEnv('RAZORPAY_KEY_SECRET', prevRzpSec);
   }
 });
