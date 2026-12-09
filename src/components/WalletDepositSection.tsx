@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { computeDepositPayableInr } from '../data/constants.ts';
 import type { DepositRecord, DepositTier, RazorpayConfigPublic, SystemConfig } from '../types/portal.ts';
 import {
@@ -43,6 +43,7 @@ export const WalletDepositSection: React.FC<WalletDepositSectionProps> = ({
   const [selectedTierId, setSelectedTierId] = useState(tiers[0]?.id ?? '');
   const [busy, setBusy] = useState(false);
   const [syncingId, setSyncingId] = useState('');
+  const payLockRef = useRef(false);
 
   const selectedTier = tiers.find((t) => t.id === selectedTierId) ?? tiers[0];
   if (!selectedTier) return null;
@@ -51,10 +52,12 @@ export const WalletDepositSection: React.FC<WalletDepositSectionProps> = ({
   const rzpReady = isRazorpayReady(razorpay);
 
   const handlePayWithRazorpay = async () => {
+    if (payLockRef.current) return;
     if (!rzpReady) {
       onNotify?.('error', 'Razorpay payment gateway is not configured yet.');
       return;
     }
+    payLockRef.current = true;
     setBusy(true);
     let activeOrderId = '';
     try {
@@ -78,6 +81,7 @@ export const WalletDepositSection: React.FC<WalletDepositSectionProps> = ({
         onNotify?.('error', err instanceof Error ? err.message : 'Razorpay payment did not complete');
       }
     } finally {
+      payLockRef.current = false;
       setBusy(false);
     }
   };
@@ -104,9 +108,9 @@ export const WalletDepositSection: React.FC<WalletDepositSectionProps> = ({
         </div>
       </div>
 
-      <div className="cyber-frame glow-edge" style={{ marginBottom: 16 }}>
-        <div className="field-label" style={{ color: 'var(--ink)', textTransform: 'none', fontSize: 13 }}>
-          Select Credit Package
+      <div className="cyber-frame" style={{ marginBottom: 16 }}>
+        <div className="field-label" style={{ color: 'var(--ink)', textTransform: 'none', fontSize: 13, fontWeight: 600 }}>
+          Select a Credit Package
         </div>
 
         <div className="tier-grid">
@@ -126,9 +130,9 @@ export const WalletDepositSection: React.FC<WalletDepositSectionProps> = ({
                   )}
                 </div>
                 <div className="tier-values tabular">
-                  <span>PAY ${tier.payUsd}</span>
-                  <span style={{ color: 'var(--ink-dim)' }}>-&gt;</span>
-                  <span className="tier-get">GET ${tier.creditUsd}</span>
+                  <span>Pay ${tier.payUsd}</span>
+                  <span style={{ color: 'var(--ink-dim)' }}>→</span>
+                  <span className="tier-get">Get ${tier.creditUsd}</span>
                 </div>
               </button>
             );
@@ -137,22 +141,22 @@ export const WalletDepositSection: React.FC<WalletDepositSectionProps> = ({
 
         <div className="summary-box">
           <div className="summary-row">
-            <span className="label">Payment Gateway:</span>
-            <span className="val" style={{ color: '#8ee0ff' }}>Razorpay (UPI · Cards · Wallets · NetBanking)</span>
+            <span className="label">Checkout</span>
+            <span className="val" style={{ color: '#8ee0ff' }}>Razorpay (UPI, Cards, Wallets &amp; NetBanking)</span>
           </div>
           <div className="summary-row">
-            <span className="label">Wallet Credit:</span>
+            <span className="label">Wallet Credit</span>
             <span className="val cyan tabular">+${selectedTier.creditUsd.toFixed(2)}</span>
           </div>
           <div className="summary-row">
-            <span className="label">Payable in INR (₹):</span>
+            <span className="label">Amount Due (INR)</span>
             <span className="val amber tabular">₹{payableInr.toFixed(2)}</span>
           </div>
         </div>
 
         {!rzpReady && (
           <div style={{ fontSize: 12, color: '#fda4af', marginBottom: 12 }}>
-            Razorpay is currently in standby. Ask the Owner to enable Razorpay credentials in Gateway Settings.
+            Razorpay checkout is currently paused. Ask the workspace owner to configure credentials in Integrations &amp; Rates.
           </div>
         )}
 
@@ -163,7 +167,7 @@ export const WalletDepositSection: React.FC<WalletDepositSectionProps> = ({
           onClick={() => void handlePayWithRazorpay()}
         >
           <LockIcon size={14} />
-          <span>{busy ? 'Opening Razorpay Checkout...' : `PAY ₹${payableInr.toFixed(0)} VIA RAZORPAY`}</span>
+          <span>{busy ? 'Opening Checkout...' : `Pay ₹${payableInr.toFixed(0)} with Razorpay`}</span>
         </button>
       </div>
 

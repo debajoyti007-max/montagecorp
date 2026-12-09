@@ -1,6 +1,8 @@
+import { applyRateLimitHeaders, enforceRateLimit } from '../_lib/rateLimit.js';
 import {
   errorResponse,
   extractBearerToken,
+  handleRouteError,
   jsonResponse,
   mintLicenseKeys,
   readJsonBody,
@@ -8,20 +10,37 @@ import {
 } from '../_lib/supabase.js';
 
 export async function POST(request: Request): Promise<Response> {
+  const ipGate = enforceRateLimit(request, {
+    bucket: 'v1_generate_key_ip',
+    limit: 45,
+    windowMs: 60_000,
+    message: 'API rate limit exceeded for this IP. Please slow down.'
+  });
+  if (ipGate.blockedResponse) return ipGate.blockedResponse;
+
   try {
     const token = extractBearerToken(request);
     if (!token) {
-      return errorResponse('Missing Authorization: Bearer <API_KEY> header.', 401);
+      return applyRateLimitHeaders(errorResponse('Missing Authorization: Bearer <API_KEY> header.', 401), ipGate.result);
     }
 
     const actor = await resolveApiKeyAccount(token);
     if (!actor) {
-      return errorResponse('Invalid or revoked Bearer API key.', 401);
+      return applyRateLimitHeaders(errorResponse('Invalid or revoked Bearer API key.', 401), ipGate.result);
     }
 
     if (actor.role !== 'owner' && !actor.permissions.apiAccess) {
-      return errorResponse('Forbidden: API access is disabled on this account.', 403);
+      return applyRateLimitHeaders(errorResponse('Forbidden: API access is disabled on this account.', 403), ipGate.result);
     }
+
+    const actorGate = enforceRateLimit(request, {
+      bucket: 'v1_generate_key_actor',
+      keySuffix: actor.username.toLowerCase(),
+      limit: 30,
+      windowMs: 60_000,
+      message: 'API key generation rate limit exceeded for this account.'
+    });
+    if (actorGate.blockedResponse) return actorGate.blockedResponse;
 
     const body = await readJsonBody<{
       product_id?: string;
@@ -58,20 +77,21 @@ export async function POST(request: Request): Promise<Response> {
       idempotencyKey: body.idempotency_key || body.idempotencyKey
     });
 
-    return jsonResponse({
-      success: true,
-      idempotent: result.idempotent,
-      product: result.product,
-      plan: result.plan,
-      quantity: result.keys.length,
-      key: result.keys[0] ?? '',
-      keys: result.keys,
-      total_cost_usd: result.totalCostUsd,
-      remaining_balance_usd: result.remainingBalanceUsd
-    });
+    return applyRateLimitHeaders(
+      jsonResponse({
+        success: true,
+        idempotent: result.idempotent,
+        product: result.product,
+        plan: result.plan,
+        quantity: result.keys.length,
+        key: result.keys[0] ?? '',
+        keys: result.keys,
+        total_cost_usd: result.totalCostUsd,
+        remaining_balance_usd: result.remainingBalanceUsd
+      }),
+      actorGate.result
+    );
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'API key generation failed.';
-    console.error('POST /api/v1/generate_key error:', err);
-    return errorResponse(message, 400);
+    return handleRouteError('POST /api/v1/generate_key', err, 'API key generation failed.', 400, true);
   }
 }

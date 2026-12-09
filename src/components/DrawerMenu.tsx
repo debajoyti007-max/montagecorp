@@ -49,70 +49,70 @@ export const DrawerMenu: React.FC<DrawerMenuProps> = ({
 
   if (!open) return null;
 
-  const isPrivileged = isAuthenticated && (actualRole === 'owner' || actualRole === 'admin');
+  const isOwner = isAuthenticated && actualRole === 'owner';
   const perms = permissions;
 
   const sellerItems: { id: NavPage; label: string; icon: React.ReactNode; show: boolean }[] = [
     { id: 'dashboard', label: 'Dashboard', icon: <GridIcon />, show: true },
-    { id: 'key-generator', label: 'Key Generator', icon: <BoltIcon />, show: isPrivileged || (perms?.generateKeys ?? true) },
-    { id: 'key-history', label: 'Key History', icon: <HistoryIcon />, show: isPrivileged || (perms?.keyHistory ?? true) },
-    { id: 'transactions', label: 'Transactions', icon: <TransferIcon />, show: isPrivileged || (perms?.transactions ?? true) },
-    { id: 'add-balance', label: 'Add Balance', icon: <PlusIcon />, show: isPrivileged || (perms?.addBalance ?? true) },
-    { id: 'api-access', label: 'API Access', icon: <CodeIcon />, show: isPrivileged || (perms?.apiAccess ?? true) },
-    { id: 'shop-bot', label: 'My Shop Bot', icon: <BotIcon />, show: isPrivileged || (perms?.telegramBot ?? false) },
-    { id: 'sub-sellers', label: 'Sub-Sellers', icon: <UsersIcon />, show: isPrivileged || (perms?.subResellers ?? false) }
+    { id: 'key-generator', label: 'Issue Licenses', icon: <BoltIcon />, show: isOwner || (perms?.generateKeys ?? true) },
+    { id: 'key-history', label: 'License History', icon: <HistoryIcon />, show: isOwner || (perms?.keyHistory ?? true) },
+    { id: 'transactions', label: 'Activity Ledger', icon: <TransferIcon />, show: isOwner || (perms?.transactions ?? true) },
+    { id: 'add-balance', label: 'Wallet & Credits', icon: <PlusIcon />, show: isOwner || (perms?.addBalance ?? true) },
+    { id: 'api-access', label: 'Developer API', icon: <CodeIcon />, show: isOwner || (perms?.apiAccess ?? true) },
+    { id: 'shop-bot', label: 'Telegram Alerts', icon: <BotIcon />, show: isOwner || (perms?.telegramBot ?? false) },
+    { id: 'sub-sellers', label: 'Partner Network', icon: <UsersIcon />, show: isOwner || (perms?.subResellers ?? false) }
   ];
 
-  const adminItems: { id: NavPage; label: string; icon: React.ReactNode; show: boolean }[] = [
+  const ownerItems: { id: NavPage; label: string; icon: React.ReactNode; show: boolean }[] = [
     { id: 'admin-overview', label: 'Overview', icon: <GridIcon />, show: true },
     { id: 'admin-accounts', label: 'Accounts & Wallets', icon: <UsersIcon />, show: true },
-    { id: 'admin-catalog', label: 'Products & Pricing', icon: <KeyIcon />, show: true },
-    { id: 'admin-deposits', label: 'Deposit Queue', icon: <PlusIcon />, show: true },
-    { id: 'admin-keys', label: 'All License Keys', icon: <HistoryIcon />, show: true },
-    { id: 'admin-settings', label: 'Gateway & Rates', icon: <CodeIcon />, show: true }
+    { id: 'admin-catalog', label: 'Catalog & Pricing', icon: <KeyIcon />, show: true },
+    { id: 'admin-deposits', label: 'Orders & Payments', icon: <PlusIcon />, show: true },
+    { id: 'admin-keys', label: 'Issued Licenses', icon: <HistoryIcon />, show: true },
+    { id: 'admin-settings', label: 'Integrations & Rates', icon: <CodeIcon />, show: true }
   ];
 
   const buyerItems: { id: NavPage; label: string; icon: React.ReactNode; show: boolean }[] = [
-    { id: 'buyer-store', label: 'Storefront Showcase', icon: <BoltIcon />, show: true },
+    { id: 'buyer-store', label: 'Storefront', icon: <BoltIcon />, show: true },
     {
       id: 'buyer-wallet',
-      label: 'Wallet & Add Credits',
+      label: 'Wallet & Credits',
       icon: <PlusIcon />,
-      show: isAuthenticated && (isPrivileged || (perms?.addBalance ?? true) || (perms?.deposits ?? true))
+      show: isAuthenticated && (isOwner || (perms?.addBalance ?? true) || (perms?.deposits ?? true))
     },
     {
       id: 'buyer-verify',
-      label: 'Verify & Reset Key',
+      label: 'Verify License',
       icon: <KeyIcon />,
-      show: isPrivileged || !isAuthenticated || (perms?.deviceReset ?? true)
+      show: isOwner || !isAuthenticated || (perms?.deviceReset ?? true)
     },
     {
       id: 'buyer-orders',
-      label: isAuthenticated ? 'My Orders & Keys' : 'Track Order (Login)',
+      label: isAuthenticated ? 'My Orders' : 'Track Order',
       icon: <HistoryIcon />,
-      show: isPrivileged || !isAuthenticated || (perms?.keyHistory ?? true)
+      show: isOwner || !isAuthenticated || (perms?.keyHistory ?? true)
     }
   ];
 
   const activeList =
-    roleView === 'owner' || roleView === 'admin'
-      ? adminItems
+    roleView === 'owner'
+      ? ownerItems
       : roleView === 'buyer'
         ? buyerItems.filter((i) => i.show)
         : sellerItems.filter((i) => i.show);
 
-  const availableViews: { id: PortalRole; label: string }[] = isPrivileged
+  const availableViews: { id: PortalRole; label: string }[] = isOwner
     ? [
-        { id: 'admin', label: 'Admin' },
-        { id: 'reseller', label: 'Seller' },
-        { id: 'buyer', label: 'Buyer' }
+        { id: 'owner', label: 'Owner' },
+        { id: 'reseller', label: 'Reseller' },
+        { id: 'buyer', label: 'Store' }
       ]
     : isAuthenticated && actualRole === 'reseller'
       ? [
-          { id: 'reseller', label: 'Seller' },
-          { id: 'buyer', label: 'Buyer' }
+          { id: 'reseller', label: 'Reseller' },
+          { id: 'buyer', label: 'Store' }
         ]
-      : [{ id: 'buyer', label: 'Buyer' }];
+      : [{ id: 'buyer', label: 'Store' }];
 
   const choose = (page: NavPage) => {
     if (!isAuthenticated && page === 'buyer-orders') {
@@ -130,8 +130,8 @@ export const DrawerMenu: React.FC<DrawerMenuProps> = ({
       <aside className="drawer-panel" role="dialog" aria-label="Menu">
         <div className="drawer-head">
           <div className="drawer-brand">
-            <span style={{ color: 'var(--accent-strong)' }}>◈</span>
-            <span>MONTAGE</span>
+            <span className="brand-mark-dot" />
+            <span>Montage</span>
           </div>
           <button type="button" className="icon-square-btn" onClick={onClose} aria-label="Close">
             <CloseIcon />
@@ -139,22 +139,23 @@ export const DrawerMenu: React.FC<DrawerMenuProps> = ({
         </div>
 
         {availableViews.length > 1 && (
-          <div style={{ display: 'grid', gridTemplateColumns: `repeat(${availableViews.length}, 1fr)`, gap: 6, marginBottom: 12 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: `repeat(${availableViews.length}, 1fr)`, gap: 6, marginBottom: 14 }}>
             {availableViews.map((v) => {
-              const selected = (roleView === 'owner' ? 'admin' : roleView) === v.id;
+              const selected = roleView === v.id;
               return (
                 <button
                   key={v.id}
                   type="button"
                   className="btn-ghost"
                   style={{
-                    height: 30,
+                    height: 32,
                     padding: 0,
                     justifyContent: 'center',
-                    fontSize: 11,
-                    textTransform: 'uppercase',
-                    borderColor: selected ? 'var(--accent-strong)' : undefined,
-                    background: selected ? 'var(--accent-soft)' : undefined
+                    fontSize: 12,
+                    fontWeight: selected ? 600 : 500,
+                    borderColor: selected ? 'var(--hairline-strong)' : undefined,
+                    background: selected ? '#1d222e' : undefined,
+                    color: selected ? 'var(--ink)' : 'var(--ink-muted)'
                   }}
                   onClick={() => onSwitchRoleView(v.id)}
                 >
@@ -181,11 +182,11 @@ export const DrawerMenu: React.FC<DrawerMenuProps> = ({
             </button>
           ))}
 
-          {isPrivileged && (roleView === 'owner' || roleView === 'admin') && (
+          {isOwner && roleView === 'owner' && (
             <>
               <div className="drawer-divider" />
-              <div style={{ fontSize: 10, fontFamily: 'var(--font-mono)', letterSpacing: '0.08em', color: 'var(--ink-dim)', padding: '2px 6px' }}>
-                CREDITS &amp; SELLER TOOLS
+              <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--ink-dim)', padding: '2px 10px 4px' }}>
+                Reseller Workspace
               </div>
               {sellerItems
                 .filter((i) => i.show)

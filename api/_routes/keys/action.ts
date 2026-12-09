@@ -1,12 +1,11 @@
 import {
   errorResponse,
-  isInDownline,
+  handleRouteError,
   jsonResponse,
   readJsonBody,
   resolveSessionAccount,
   sbFetch,
-  sbRpc,
-  type DbAccountRow
+  sbRpc
 } from '../../_lib/supabase.js';
 
 export async function POST(request: Request): Promise<Response> {
@@ -33,25 +32,20 @@ export async function POST(request: Request): Promise<Response> {
       return errorResponse('Unsupported key action.', 400);
     }
 
-    const privileged = actor.role === 'owner' || actor.role === 'admin';
-    if (action === 'reset_hwid' && !privileged && !actor.permissions.deviceReset) {
+    const isOwner = actor.role === 'owner';
+    if (action === 'reset_hwid' && !isOwner && !actor.permissions.deviceReset) {
       return errorResponse('Permission denied: Device Reset is disabled on this account.', 403);
     }
-    if ((action === 'ban' || action === 'unban' || action === 'delete') && !privileged && !actor.permissions.resetKeys) {
+    if ((action === 'ban' || action === 'unban' || action === 'delete') && !isOwner && !actor.permissions.resetKeys) {
       return errorResponse('Permission denied for key moderation.', 403);
     }
-    if (action === 'pause' && !privileged && !actor.permissions.resetKeys && !actor.permissions.keyHistory) {
+    if (action === 'pause' && !isOwner && !actor.permissions.resetKeys && !actor.permissions.keyHistory) {
       return errorResponse('Permission denied for key moderation.', 403);
     }
 
-    const [rows, allAccounts] = await Promise.all([
-      sbFetch<{ creator_username: string }[]>(
-        `/rest/v1/montage_licenses?license_key=eq.${encodeURIComponent(cleanKey)}&select=creator_username&limit=1`
-      ),
-      actor.role === 'owner'
-        ? Promise.resolve<DbAccountRow[]>([])
-        : sbFetch<DbAccountRow[]>('/rest/v1/montage_accounts?select=id,username,role,uplink&limit=500')
-    ]);
+    const rows = await sbFetch<{ creator_username: string }[]>(
+      `/rest/v1/montage_licenses?license_key=eq.${encodeURIComponent(cleanKey)}&select=creator_username&limit=1`
+    );
 
     const lic = Array.isArray(rows) ? rows[0] : null;
     if (!lic) {
@@ -59,14 +53,8 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     const creator = lic.creator_username.trim().toLowerCase();
-    if (actor.role !== 'owner') {
-      if (actor.role === 'admin') {
-        if (!isInDownline(allAccounts, actor.username, creator, true)) {
-          return errorResponse('Permission denied: Key is outside your downline.', 403);
-        }
-      } else if (creator !== actor.username.toLowerCase()) {
-        return errorResponse('Permission denied: Sellers can only manage their own keys.', 403);
-      }
+    if (!isOwner && creator !== actor.username.toLowerCase()) {
+      return errorResponse('Permission denied: Sellers can only manage their own keys.', 403);
     }
 
     const res = await sbRpc<{ success?: boolean; code?: number; error?: string }>('rpc_montage_key_action', {
@@ -80,7 +68,6 @@ export async function POST(request: Request): Promise<Response> {
     }
     return jsonResponse({ success: true });
   } catch (err) {
-    console.error('POST /api/keys/action error:', err);
-    return errorResponse(err instanceof Error ? err.message : 'Key action failed.', 500);
+    return handleRouteError('POST /api/keys/action', err, 'Key action failed.', 500, true);
   }
 }

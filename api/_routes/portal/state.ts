@@ -4,14 +4,15 @@ import {
   DEFAULT_SYSTEM_CONFIG,
   DEPOSIT_TIERS,
   mapPermissionsFromDb,
+  normalizeRole,
   roundMoney,
   type AccountPermissions
 } from '../../_lib/portalConfig.js';
-import { loadSupplierSettings, stripSupplierMarginsForPublic } from '../../_lib/supplier.js';
+import { enforceRateLimit } from '../../_lib/rateLimit.js';
+import { fetchSupplierBalance, loadSupplierSettings, stripSupplierMarginsForPublic } from '../../_lib/supplier.js';
 import {
   decryptApiToken,
   getOriginFromRequest,
-  isInDownline,
   jsonResponse,
   loadShopBotForUser,
   resolveSessionAccount,
@@ -85,7 +86,17 @@ interface DbBuyerOrderRow {
 export async function GET(request: Request): Promise<Response> {
   try {
     const reqUrl = new URL(request.url, 'https://localhost');
-    const fresh = reqUrl.searchParams.get('fresh') === '1';
+    let fresh = reqUrl.searchParams.get('fresh') === '1';
+    if (fresh) {
+      const freshGate = enforceRateLimit(request, {
+        bucket: 'portal_state_fresh',
+        limit: 10,
+        windowMs: 60_000
+      });
+      if (freshGate.blockedResponse) {
+        fresh = false;
+      }
+    }
     const origin = getOriginFromRequest(request);
 
     const [actor, pub] = await Promise.all([
@@ -212,13 +223,12 @@ export async function GET(request: Request): Promise<Response> {
       });
     }
 
-    const isPrivileged = actor.role === 'owner' || actor.role === 'admin';
     const isOwner = actor.role === 'owner';
     const encActor = encodeURIComponent(actor.username);
 
-    const [allAccounts, allLicenses, allActivities, allDeposits, allOrders, shopBot, ownKeyRow, supplierSettings] =
+    const [allAccounts, allLicenses, allActivities, allDeposits, allOrders, shopBot, ownKeyRow, supplierSettings, supplierBalance] =
       await Promise.all([
-        isPrivileged
+        isOwner
           ? sbFetch<DbAccountRow[]>(
               '/rest/v1/montage_accounts?select=id,username,email,role,balance_usd,uplink,status,permissions,discount_percent,allowed_products,created_at&order=created_at.desc&limit=250'
             )
@@ -227,7 +237,7 @@ export async function GET(request: Request): Promise<Response> {
                 `/rest/v1/montage_accounts?uplink=ilike.${encActor}&select=id,username,email,role,balance_usd,uplink,status,permissions,discount_percent,allowed_products,created_at&order=created_at.desc&limit=100`
               )
             : Promise.resolve([]),
-        isPrivileged
+        isOwner
           ? sbFetch<DbLicenseRow[]>(
               '/rest/v1/montage_licenses?select=id,license_key,product_id,product_name,plan_duration,creator_username,devices_used,devices_max,device_hwid,status,expires_at,created_at,is_paused,supplier_duration_id,supplier_cost_usd,client_price_usd,profit_usd,upstream_ref&order=created_at.desc&limit=250'
             )
@@ -236,7 +246,7 @@ export async function GET(request: Request): Promise<Response> {
                 `/rest/v1/montage_licenses?creator_username=ilike.${encActor}&select=id,license_key,product_id,product_name,plan_duration,creator_username,devices_used,devices_max,device_hwid,status,expires_at,created_at,is_paused&order=created_at.desc&limit=200`
               )
             : Promise.resolve([]),
-        isPrivileged
+        isOwner
           ? sbFetch<DbActivityRow[]>(
               '/rest/v1/montage_activities?select=id,title,event_type,product_name,details,actor_username,status,created_at&order=created_at.desc&limit=120'
             )
@@ -245,7 +255,7 @@ export async function GET(request: Request): Promise<Response> {
                 `/rest/v1/montage_activities?actor_username=ilike.${encActor}&select=id,title,event_type,product_name,details,actor_username,status,created_at&order=created_at.desc&limit=100`
               )
             : Promise.resolve([]),
-        isPrivileged
+        isOwner
           ? sbFetch<DbDepositRow[]>(
               '/rest/v1/montage_deposits?select=id,payment_id,username,pay_usd,credit_usd,payable_inr,method,utr,status,created_at&order=created_at.desc&limit=120'
             )
@@ -254,59 +264,76 @@ export async function GET(request: Request): Promise<Response> {
                 `/rest/v1/montage_deposits?username=ilike.${encActor}&select=id,payment_id,username,pay_usd,credit_usd,payable_inr,method,utr,status,created_at&order=created_at.desc&limit=100`
               )
             : Promise.resolve([]),
-        isPrivileged
+        isOwner
           ? sbFetch<DbBuyerOrderRow[]>(
               '/rest/v1/montage_buyer_orders?select=id,buyer_username,buyer_email,product_name,plan_slot,duration_id,amount_usd,supplier_cost_usd,amount_inr,method,payment_ref,status,license_key,created_at&order=created_at.desc&limit=120'
             )
           : Promise.resolve([]),
-        isPrivileged || actor.permissions.telegramBot
+        isOwner || actor.permissions.telegramBot
           ? loadShopBotForUser(actor.username)
           : Promise.resolve({ ...DEFAULT_SHOP_BOT }),
-        isPrivileged || actor.permissions.apiAccess
+        isOwner || actor.permissions.apiAccess
           ? sbFetch<{ api_key_enc?: string }[]>(
               `/rest/v1/montage_accounts?id=eq.${encodeURIComponent(actor.id)}&select=api_key_enc&limit=1`
             )
           : Promise.resolve([]),
-        isPrivileged ? loadSupplierSettings(fresh) : Promise.resolve(null)
+        isOwner ? loadSupplierSettings(fresh) : Promise.resolve(null),
+        isOwner
+          ? (() => {
+              let timer: ReturnType<typeof setTimeout> | null = null;
+              const balPromise = fetchSupplierBalance(fresh).catch((balErr) => {
+                console.warn('Supplier balance check failed:', balErr instanceof Error ? balErr.message : balErr);
+                return null;
+              });
+              const timeoutPromise = new Promise<null>((resolve) => {
+                timer = setTimeout(() => resolve(null), 1800);
+                if (typeof (timer as { unref?: () => void }).unref === 'function') {
+                  (timer as { unref: () => void }).unref();
+                }
+              });
+              return Promise.race([balPromise, timeoutPromise]).finally(() => {
+                if (timer) clearTimeout(timer);
+              });
+            })()
+          : Promise.resolve(null)
       ]);
 
     const visibleAccounts =
-      isPrivileged || actor.permissions.subResellers
+      isOwner || actor.permissions.subResellers
         ? allAccounts
             .filter((a) => {
               if (a.username.toLowerCase() === actor.username.toLowerCase()) return false;
               if (isOwner) return true;
-              if (isPrivileged) {
-                return a.role.toLowerCase() !== 'owner' && isInDownline(allAccounts, actor.username, a.username, false);
-              }
               return (a.uplink || '').trim().toLowerCase() === actor.username.toLowerCase();
             })
-            .map((a) => ({
-              id: a.id,
-              username: a.username,
-              email: a.email ?? '',
-              role: String(a.role || 'reseller').toLowerCase() as 'owner' | 'admin' | 'reseller' | 'buyer',
-              balanceUsd: roundMoney(Number(a.balance_usd) || 0),
-              uplink: a.uplink || 'system',
-              status: (String(a.status || 'ACTIVE').toUpperCase() === 'BANNED' ? 'BANNED' : 'ACTIVE') as
-                | 'ACTIVE'
-                | 'BANNED',
-              permissions: mapPermissionsFromDb(a.permissions, a.role) as AccountPermissions,
-              discountPercent: roundMoney(Number(a.discount_percent) || 0),
-              allowedProducts: Array.isArray(a.allowed_products)
-                ? a.allowed_products.map((v) => String(v).trim()).filter(Boolean)
-                : [],
-              createdAt: a.created_at
-            }))
+            .map((a) => {
+              const accRole = normalizeRole(a.role);
+              return {
+                id: a.id,
+                username: a.username,
+                email: a.email ?? '',
+                role: accRole,
+                balanceUsd: roundMoney(Number(a.balance_usd) || 0),
+                uplink: a.uplink || 'system',
+                status: (String(a.status || 'ACTIVE').toUpperCase() === 'BANNED' ? 'BANNED' : 'ACTIVE') as
+                  | 'ACTIVE'
+                  | 'BANNED',
+                permissions: mapPermissionsFromDb(a.permissions, accRole) as AccountPermissions,
+                discountPercent: roundMoney(Number(a.discount_percent) || 0),
+                allowedProducts: Array.isArray(a.allowed_products)
+                  ? a.allowed_products.map((v) => String(v).trim()).filter(Boolean)
+                  : [],
+                createdAt: a.created_at
+              };
+            })
         : [];
 
     const visibleKeys =
-      isPrivileged || actor.permissions.keyHistory
+      isOwner || actor.permissions.keyHistory
         ? allLicenses
             .filter((lic) => {
               if (isOwner) return true;
               const creator = (lic.creator_username || '').trim().toLowerCase();
-              if (isPrivileged) return isInDownline(allAccounts, actor.username, creator, true);
               return creator === actor.username.toLowerCase();
             })
             .map((lic) => ({
@@ -326,7 +353,7 @@ export async function GET(request: Request): Promise<Response> {
                 | 'BANNED',
               expiresAt: lic.expires_at ?? null,
               createdAt: lic.created_at,
-              ...(isPrivileged
+              ...(isOwner
                 ? {
                     supplierCostUsd: roundMoney(Number(lic.supplier_cost_usd) || 0),
                     clientPriceUsd: roundMoney(Number(lic.client_price_usd) || 0),
@@ -338,12 +365,11 @@ export async function GET(request: Request): Promise<Response> {
         : [];
 
     const visibleActivities =
-      isPrivileged || actor.permissions.transactions
+      isOwner || actor.permissions.transactions
         ? allActivities
             .filter((act) => {
               if (isOwner) return true;
               const who = (act.actor_username || '').trim().toLowerCase();
-              if (isPrivileged) return isInDownline(allAccounts, actor.username, who, true);
               return who === actor.username.toLowerCase();
             })
             .map((act) => ({
@@ -359,12 +385,11 @@ export async function GET(request: Request): Promise<Response> {
         : [];
 
     const visibleDeposits =
-      isPrivileged || actor.permissions.deposits || actor.permissions.addBalance
+      isOwner || actor.permissions.deposits || actor.permissions.addBalance
         ? allDeposits
             .filter((d) => {
               if (isOwner) return true;
               const who = (d.username || '').trim().toLowerCase();
-              if (actor.role === 'admin') return isInDownline(allAccounts, actor.username, who, true);
               return who === actor.username.toLowerCase();
             })
             .map((d) => ({
@@ -403,7 +428,7 @@ export async function GET(request: Request): Promise<Response> {
     const encryptedKey = Array.isArray(ownKeyRow) ? ownKeyRow[0]?.api_key_enc || '' : '';
     const apiKey = encryptedKey ? decryptApiToken(encryptedKey) : '';
 
-    const visibleProducts = isPrivileged
+    const visibleProducts = isOwner
       ? products
       : stripSupplierMarginsForPublic(
           products.filter(
@@ -413,7 +438,7 @@ export async function GET(request: Request): Promise<Response> {
           )
         );
 
-    const financeSummary = isPrivileged
+    const financeSummary = isOwner
       ? {
           totalRevenueUsd: roundMoney(visibleKeys.reduce((acc, k) => acc + (k.clientPriceUsd ?? 0), 0)),
           totalSupplierCostUsd: roundMoney(visibleKeys.reduce((acc, k) => acc + (k.supplierCostUsd ?? 0), 0)),
@@ -425,15 +450,7 @@ export async function GET(request: Request): Promise<Response> {
     const supplierPublic =
       isOwner && supplierSettings
         ? supplierSettings.publicConfig
-        : isPrivileged && supplierSettings
-          ? {
-              apiUrl: '',
-              hasToken: supplierSettings.publicConfig.hasToken,
-              maskedToken: '',
-              defaultMarkupPercent: supplierSettings.publicConfig.defaultMarkupPercent,
-              lastSyncedAt: supplierSettings.publicConfig.lastSyncedAt
-            }
-          : undefined;
+        : undefined;
 
     const razorpayPublic = isOwner ? razorpaySettings.publicConfig : safeRazorpayPublic;
 
@@ -463,6 +480,7 @@ export async function GET(request: Request): Promise<Response> {
       system: hydratedSystem,
       razorpay: razorpayPublic,
       ...(supplierPublic ? { supplier: supplierPublic } : {}),
+      ...(supplierBalance ? { supplierBalance } : {}),
       ...(financeSummary ? { financeSummary } : {}),
       depositTiers: DEPOSIT_TIERS
     });

@@ -1,4 +1,4 @@
-export type PortalRole = 'owner' | 'admin' | 'reseller' | 'buyer';
+export type PortalRole = 'owner' | 'reseller' | 'buyer';
 
 export interface AccountPermissions {
   generateKeys: boolean;
@@ -43,6 +43,14 @@ export interface SupplierConfigPublic {
   maskedToken: string;
   defaultMarkupPercent: number;
   lastSyncedAt: string;
+}
+
+export interface SupplierBalanceSnapshot {
+  available: boolean;
+  balanceUsd?: number;
+  currency?: string;
+  error?: string;
+  syncedAt: string;
 }
 
 export interface RazorpayConfigPublic {
@@ -184,8 +192,8 @@ export function roundMoney(n: number): number {
 export function normalizeRole(raw: unknown): PortalRole {
   const val = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
   if (val === 'owner') return 'owner';
-  if (val === 'admin') return 'admin';
-  if (val === 'reseller') return 'reseller';
+  // Legacy 'admin' rows retire cleanly to permission-scoped 'reseller' rather than dropping to 'buyer'.
+  if (val === 'reseller' || val === 'admin') return 'reseller';
   return 'buyer';
 }
 
@@ -193,7 +201,7 @@ export function mapPermissionsFromDb(
   raw: Record<string, unknown> | null | undefined,
   role: string
 ): AccountPermissions {
-  const normRole = role.trim().toLowerCase();
+  const normRole = normalizeRole(role);
   if (normRole === 'owner') {
     return { ...OWNER_PERMISSIONS };
   }
@@ -218,17 +226,16 @@ export function mapPermissionsFromDb(
   const src = raw && typeof raw === 'object' ? raw : {};
   const bool = (key: keyof AccountPermissions, fallback: boolean): boolean =>
     typeof src[key] === 'boolean' ? (src[key] as boolean) : fallback;
-  const isAdmin = normRole === 'admin';
   return {
     generateKeys: bool('generateKeys', true),
     keyHistory: bool('keyHistory', true),
     transactions: bool('transactions', true),
-    telegramBot: bool('telegramBot', isAdmin),
+    telegramBot: bool('telegramBot', false),
     addBalance: bool('addBalance', true),
     deposits: bool('deposits', true),
-    subResellers: bool('subResellers', isAdmin),
-    deviceReset: bool('deviceReset', isAdmin),
-    resetKeys: bool('resetKeys', isAdmin),
+    subResellers: bool('subResellers', false),
+    deviceReset: bool('deviceReset', false),
+    resetKeys: bool('resetKeys', false),
     apiAccess: bool('apiAccess', true)
   };
 }

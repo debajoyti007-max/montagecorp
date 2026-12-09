@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createClientIdempotencyKey, useDebouncedValue } from '../utils/async.ts';
 import { scrambleRevealKeys } from '../utils/motion.ts';
 import type {
   AccountPermissions,
@@ -49,7 +50,7 @@ export const DashboardView: React.FC<{
       <div className="page-split-head dash-item">
         <h1 className="page-split-title">
           <GridIcon size={18} />
-          <span>DASHBOARD</span>
+          <span>Overview</span>
         </h1>
         <span className="rate-pill tabular">@{user.username}</span>
       </div>
@@ -68,7 +69,7 @@ export const DashboardView: React.FC<{
           <div className="k-value tabular">{keys.length}</div>
         </div>
         <div className="kpi-card dash-item">
-          <div className="k-label">Sub-Sellers</div>
+          <div className="k-label">Partner Accounts</div>
           <div className="k-value tabular">{subSellers.length}</div>
         </div>
       </div>
@@ -76,15 +77,15 @@ export const DashboardView: React.FC<{
       <div className="quick-actions dash-item">
         <button type="button" className="btn-primary" onClick={() => onNavigate('key-generator')}>
           <BoltIcon size={15} />
-          <span>Key Generator</span>
+          <span>Issue Licenses</span>
         </button>
-        <button type="button" className="btn-emerald" style={{ height: 46 }} onClick={() => onNavigate('add-balance')}>
+        <button type="button" className="btn-emerald" style={{ height: 44 }} onClick={() => onNavigate('add-balance')}>
           <PlusIcon size={15} />
-          <span>Add Balance</span>
+          <span>Add Funds</span>
         </button>
-        <button type="button" className="btn-ghost" style={{ height: 46, justifyContent: 'center' }} onClick={() => onNavigate('key-history')}>
+        <button type="button" className="btn-ghost" style={{ height: 44, justifyContent: 'center' }} onClick={() => onNavigate('key-history')}>
           <HistoryIcon size={15} />
-          <span>Key History</span>
+          <span>License History</span>
         </button>
       </div>
 
@@ -120,6 +121,7 @@ export const KeyGeneratorView: React.FC<{
     quantity: number;
     devicesMax: number;
     prefix: string;
+    idempotencyKey?: string;
   }) => Promise<string[] | null>;
   onNavigate: (page: NavPage) => void;
   onNotify: (kind: 'success' | 'error' | 'info', msg: string) => void;
@@ -144,6 +146,8 @@ export const KeyGeneratorView: React.FC<{
   const [busy, setBusy] = useState(false);
   const [mintedKeys, setMintedKeys] = useState<string[]>([]);
   const mintedRef = useRef<HTMLDivElement | null>(null);
+  const submitLockRef = useRef(false);
+  const pendingIdemKeysRef = useRef<Map<string, string>>(new Map());
 
   useEffect(() => {
     if (!selectedProduct) return;
@@ -172,8 +176,15 @@ export const KeyGeneratorView: React.FC<{
     selectedVariant.stock < quantity;
 
   const handleSubmit = async () => {
-    if (!selectedProduct || !selectedVariant || outOfStock) return;
+    if (submitLockRef.current || !selectedProduct || !selectedVariant || outOfStock) return;
+    submitLockRef.current = true;
     setBusy(true);
+    const payloadSig = `${selectedProduct.id}|${selectedVariant.id}|${quantity}|${effDevicesMax}|${prefix}`;
+    let idempotencyKey = pendingIdemKeysRef.current.get(payloadSig);
+    if (!idempotencyKey) {
+      idempotencyKey = createClientIdempotencyKey('gen');
+      pendingIdemKeysRef.current.set(payloadSig, idempotencyKey);
+    }
     try {
       const keys = await onGenerate({
         productId: selectedProduct.id,
@@ -181,10 +192,15 @@ export const KeyGeneratorView: React.FC<{
         durationId: selectedVariant.durationId,
         quantity,
         devicesMax: effDevicesMax,
-        prefix
+        prefix,
+        idempotencyKey
       });
-      if (keys) setMintedKeys(keys);
+      if (keys) {
+        setMintedKeys(keys);
+        pendingIdemKeysRef.current.delete(payloadSig);
+      }
     } finally {
+      submitLockRef.current = false;
       setBusy(false);
     }
   };
@@ -203,14 +219,14 @@ export const KeyGeneratorView: React.FC<{
       <div className="section-hero-title">
         <h1>
           <KeyIcon size={18} />
-          <span>KEY GENERATOR</span>
+          <span>Issue Licenses</span>
         </h1>
-        <p>SELECT PRODUCT, VARIANT &amp; QUANTITY</p>
+        <p>Select a product, duration plan, and quantity</p>
       </div>
 
-      <div className="cyber-frame glow-edge">
+      <div className="cyber-frame">
         <div className="field-group">
-          <div className="field-label"><span>▣</span><span>PRODUCT</span></div>
+          <div className="field-label"><span>Product</span></div>
           <button type="button" className="select-trigger" onClick={() => setPickerOpen('product')}>
             <span>{selectedProduct?.name ?? 'No Active Products'}</span>
             <ChevronDownIcon />
@@ -218,7 +234,7 @@ export const KeyGeneratorView: React.FC<{
         </div>
 
         <div className="field-group">
-          <div className="field-label"><span>✺</span><span>VALIDITY</span></div>
+          <div className="field-label"><span>Duration &amp; Plan</span></div>
           <button type="button" className="select-trigger" onClick={() => setPickerOpen('validity')}>
             <span className="tabular">
               {selectedVariant
@@ -229,14 +245,14 @@ export const KeyGeneratorView: React.FC<{
                         ? ` (${selectedVariant.stock} stock)`
                         : ''
                   }`
-                : 'Select Validity'}
+                : 'Select Plan'}
             </span>
             <ChevronDownIcon />
           </button>
         </div>
 
         <div className="field-group">
-          <div className="field-label"><span>▱</span><span>QUANTITY</span></div>
+          <div className="field-label"><span>Quantity</span></div>
           <div className="qty-stepper">
             <button type="button" className="qty-btn" onClick={() => setQuantity((q) => Math.max(1, q - 1))} disabled={quantity <= 1}>-</button>
             <input
@@ -257,7 +273,7 @@ export const KeyGeneratorView: React.FC<{
         {!isSupplierBacked && (
           <div className="grid-2" style={{ marginBottom: 14 }}>
             <div>
-              <label className="field-label">DEVICES / KEY</label>
+              <label className="field-label">Devices per Key</label>
               <input
                 type="number"
                 className="text-input tabular"
@@ -268,7 +284,7 @@ export const KeyGeneratorView: React.FC<{
               />
             </div>
             <div>
-              <label className="field-label">KEY PREFIX</label>
+              <label className="field-label">Custom Prefix</label>
               <input
                 type="text"
                 className="text-input mono-code"
@@ -301,7 +317,7 @@ export const KeyGeneratorView: React.FC<{
 
         {insufficient ? (
           <button type="button" className="btn-emerald" onClick={() => onNavigate('add-balance')}>
-            Add Balance (${totalCost.toFixed(2)})
+            Add Funds (${totalCost.toFixed(2)})
           </button>
         ) : (
           <button type="button" className="btn-primary" onClick={handleSubmit} disabled={busy || !selectedProduct || outOfStock}>
@@ -310,8 +326,8 @@ export const KeyGeneratorView: React.FC<{
               {outOfStock
                 ? 'Insufficient Supplier Stock'
                 : busy
-                  ? 'Fulfilling Upstream...'
-                  : `Generate ${quantity > 1 ? `${quantity} Keys` : 'Key'}`}
+                  ? 'Issuing License...'
+                  : `Issue ${quantity > 1 ? `${quantity} Licenses` : 'License'}`}
             </span>
           </button>
         )}
@@ -320,7 +336,7 @@ export const KeyGeneratorView: React.FC<{
       {mintedKeys.length > 0 && (
         <div className="cyber-frame" style={{ marginTop: 14 }}>
           <div className="page-split-head" style={{ marginBottom: 10 }}>
-            <strong style={{ fontSize: 13, color: '#49e6a8' }}>Generated ({mintedKeys.length})</strong>
+            <strong style={{ fontSize: 13, color: '#49e6a8' }}>Issued Licenses ({mintedKeys.length})</strong>
             <button type="button" className="btn-ghost" onClick={() => copyText(mintedKeys.join('\n'), 'all keys')}>
               <CopyIcon size={13} />
               <span>Copy All</span>
@@ -355,7 +371,7 @@ export const KeyGeneratorView: React.FC<{
 
       <RadioSheetModal
         open={pickerOpen === 'validity'}
-        title="Select Validity"
+        title="Select Plan"
         selectedId={selectedVariant?.id ?? ''}
         options={(selectedProduct?.variants ?? []).map((v) => {
           const eff = isOwner ? 0 : Math.round(v.priceUsd * ((100 - discountPct) / 100) * 100) / 100;
@@ -390,7 +406,7 @@ export const AddBalanceView: React.FC<{
   onNotify?: (kind: 'success' | 'error' | 'info', msg: string) => void;
 }> = ({ tiers, system, razorpay, deposits, onSubmitDeposit, onVerifyDeposit, onSyncDeposit, onCancelDeposit, onNotify }) => (
   <WalletDepositSection
-    title="ADD BALANCE"
+    title="Wallet & Credits"
     tiers={tiers}
     system={system}
     razorpay={razorpay}
@@ -413,15 +429,30 @@ export const KeyHistoryView: React.FC<{
 }> = ({ keys, canDeviceReset, canResetKeys, onKeyAction, onNotify }) => {
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | LicenseKeyRecord['status']>('ALL');
+  const [actingKeys, setActingKeys] = useState<Set<string>>(() => new Set());
+  const inFlightKeysRef = useRef<Set<string>>(new Set());
+  const debouncedQuery = useDebouncedValue(query, 200);
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = debouncedQuery.trim().toLowerCase();
     return keys.filter((k) => {
       if (statusFilter !== 'ALL' && k.status !== statusFilter) return false;
       if (!q) return true;
       return k.key.toLowerCase().includes(q) || k.productName.toLowerCase().includes(q);
     });
-  }, [keys, query, statusFilter]);
+  }, [keys, debouncedQuery, statusFilter]);
+
+  const runKeyModeration = async (action: 'pause' | 'reset_hwid' | 'ban' | 'unban' | 'delete', key: string) => {
+    if (inFlightKeysRef.current.has(key)) return;
+    inFlightKeysRef.current.add(key);
+    setActingKeys(new Set(inFlightKeysRef.current));
+    try {
+      await onKeyAction(action, key);
+    } finally {
+      inFlightKeysRef.current.delete(key);
+      setActingKeys(new Set(inFlightKeysRef.current));
+    }
+  };
 
   const copyKey = async (k: string) => {
     try {
@@ -437,7 +468,7 @@ export const KeyHistoryView: React.FC<{
       <div className="page-split-head">
         <h1 className="page-split-title">
           <HistoryIcon size={18} />
-          <span>KEY HISTORY</span>
+          <span>License History</span>
         </h1>
         <span className="rate-pill tabular">{filtered.length}</span>
       </div>
@@ -493,12 +524,12 @@ export const KeyHistoryView: React.FC<{
                     <CopyIcon size={13} /><span>Copy</span>
                   </button>
                   {canDeviceReset && item.deviceHwid && (
-                    <button type="button" className="btn-ghost" onClick={() => onKeyAction('reset_hwid', item.key)}>
+                    <button type="button" className="btn-ghost" disabled={actingKeys.has(item.key)} onClick={() => runKeyModeration('reset_hwid', item.key)}>
                       Reset HWID
                     </button>
                   )}
                   {canResetKeys && item.status !== 'BANNED' && (
-                    <button type="button" className="btn-ghost" onClick={() => onKeyAction('pause', item.key)}>
+                    <button type="button" className="btn-ghost" disabled={actingKeys.has(item.key)} onClick={() => runKeyModeration('pause', item.key)}>
                       {item.status === 'PAUSED' ? 'Resume' : 'Pause'}
                     </button>
                   )}
@@ -506,7 +537,8 @@ export const KeyHistoryView: React.FC<{
                     <button
                       type="button"
                       className={item.status === 'BANNED' ? 'btn-ghost' : 'btn-danger-outline'}
-                      onClick={() => onKeyAction(item.status === 'BANNED' ? 'unban' : 'ban', item.key)}
+                      disabled={actingKeys.has(item.key)}
+                      onClick={() => runKeyModeration(item.status === 'BANNED' ? 'unban' : 'ban', item.key)}
                     >
                       {item.status === 'BANNED' ? 'Unban' : 'Ban'}
                     </button>
@@ -533,7 +565,7 @@ export const TransactionsView: React.FC<{
       <div className="page-split-head">
         <h1 className="page-split-title">
           <TransferIcon size={18} />
-          <span>TRANSACTIONS</span>
+          <span>Activity Ledger</span>
         </h1>
         <div className="pill-tabs">
           <button
@@ -603,7 +635,21 @@ export const ApiAccessView: React.FC<{
   onNotify: (kind: 'success' | 'error' | 'info', msg: string) => void;
 }> = ({ apiKey, products, discountPercent = 0, onRotateKey, onNotify }) => {
   const [revealed, setRevealed] = useState(false);
+  const [rotating, setRotating] = useState(false);
   const [lang, setLang] = useState<'curl' | 'js' | 'py'>('curl');
+  const rotateLockRef = useRef(false);
+
+  const handleRotate = async () => {
+    if (rotateLockRef.current) return;
+    rotateLockRef.current = true;
+    setRotating(true);
+    try {
+      await onRotateKey();
+    } finally {
+      rotateLockRef.current = false;
+      setRotating(false);
+    }
+  };
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://montage-corporation.vercel.app';
   const endpoint = `${origin}/api/v1/generate_key`;
   const catalogEndpoint = `${origin}/api/v1/catalog`;
@@ -649,13 +695,13 @@ export const ApiAccessView: React.FC<{
       <div className="page-split-head">
         <h1 className="page-split-title">
           <CodeIcon size={18} />
-          <span>API ACCESS</span>
+          <span>Developer API</span>
         </h1>
       </div>
 
       <div className="cyber-frame" style={{ marginBottom: 14 }}>
         <div className="field-group">
-          <div className="field-label">GENERATE KEY ENDPOINT</div>
+          <div className="field-label">Issue License Endpoint</div>
           <div className="data-row">
             <span className="mono-code">{endpoint}</span>
             <button type="button" className="btn-ghost" onClick={() => copyText(endpoint, 'Endpoint')}>
@@ -664,7 +710,7 @@ export const ApiAccessView: React.FC<{
           </div>
         </div>
         <div className="field-group">
-          <div className="field-label">LIVE CATALOG ENDPOINT</div>
+          <div className="field-label">Live Catalog Endpoint</div>
           <div className="data-row">
             <span className="mono-code">{catalogEndpoint}</span>
             <button type="button" className="btn-ghost" onClick={() => copyText(catalogEndpoint, 'Catalog URL')}>
@@ -673,7 +719,7 @@ export const ApiAccessView: React.FC<{
           </div>
         </div>
         <div className="field-group" style={{ marginBottom: 0 }}>
-          <div className="field-label">API KEY</div>
+          <div className="field-label">API Key</div>
           <div className="data-row">
             <span className="mono-code" style={{ color: '#8ee0ff', wordBreak: 'break-all' }}>{revealed ? apiKey : masked}</span>
             <div style={{ display: 'flex', gap: 6 }}>
@@ -685,8 +731,8 @@ export const ApiAccessView: React.FC<{
                   <CopyIcon size={13} /><span>Copy</span>
                 </button>
               )}
-              <button type="button" className="btn-danger-outline" onClick={onRotateKey}>
-                {apiKey ? 'Rotate' : 'Generate'}
+              <button type="button" className="btn-danger-outline" disabled={rotating} onClick={() => void handleRotate()}>
+                {rotating ? 'Rotating...' : apiKey ? 'Rotate' : 'Generate'}
               </button>
             </div>
           </div>
@@ -747,13 +793,17 @@ export const ShopBotView: React.FC<{
 }> = ({ shopBot, onSave }) => {
   const [form, setForm] = useState(shopBot);
   const [busy, setBusy] = useState(false);
+  const submitLockRef = useRef(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitLockRef.current) return;
+    submitLockRef.current = true;
     setBusy(true);
     try {
       await onSave(form);
     } finally {
+      submitLockRef.current = false;
       setBusy(false);
     }
   };
@@ -763,7 +813,7 @@ export const ShopBotView: React.FC<{
       <div className="page-split-head">
         <h1 className="page-split-title">
           <BotIcon size={18} />
-          <span>MY SHOP BOT</span>
+          <span>Telegram Alerts</span>
         </h1>
         <span className={`status-pill ${form.enabled ? 'active' : 'suspended'}`}>
           {form.enabled ? 'ACTIVE' : 'DISABLED'}
@@ -772,19 +822,19 @@ export const ShopBotView: React.FC<{
 
       <form className="cyber-frame" onSubmit={handleSubmit}>
         <div className="field-group">
-          <label className="field-label">BOT USERNAME</label>
+          <label className="field-label">Bot Username</label>
           <input className="text-input mono-code" value={form.botUsername} onChange={(e) => setForm((p) => ({ ...p, botUsername: e.target.value }))} />
         </div>
         <div className="field-group">
-          <label className="field-label">BOT TOKEN</label>
+          <label className="field-label">Bot Token</label>
           <input type="password" className="text-input mono-code" value={form.botToken} onChange={(e) => setForm((p) => ({ ...p, botToken: e.target.value }))} />
         </div>
         <div className="field-group">
-          <label className="field-label">LOW BALANCE THRESHOLD ($ USD)</label>
+          <label className="field-label">Low-Balance Alert ($ USD)</label>
           <input type="number" step="0.01" className="text-input tabular" value={form.lowBalanceThresholdUsd} onChange={(e) => setForm((p) => ({ ...p, lowBalanceThresholdUsd: Number(e.target.value) || 0 }))} />
         </div>
         <div className="field-group">
-          <label className="field-label">WELCOME MESSAGE</label>
+          <label className="field-label">Welcome Message</label>
           <textarea className="text-area" value={form.welcomeMessage} onChange={(e) => setForm((p) => ({ ...p, welcomeMessage: e.target.value }))} />
         </div>
         <div className="perm-grid" style={{ marginBottom: 14 }}>
@@ -819,11 +869,12 @@ export const SubSellersView: React.FC<{
   parentBalance: number;
   parentPermissions: AccountPermissions;
   parentDiscountPercent: number;
+  isRootOwner?: boolean;
   onCreateAccount: (payload: {
     username: string;
     email: string;
     password: string;
-    role: 'reseller' | 'admin' | 'buyer';
+    role: 'reseller' | 'buyer';
     initialBalanceUsd: number;
     permissions: AccountPermissions;
     discountPercent?: number;
@@ -836,6 +887,7 @@ export const SubSellersView: React.FC<{
   parentBalance,
   parentPermissions,
   parentDiscountPercent,
+  isRootOwner = false,
   onCreateAccount,
   onTransferCredit,
   onBanToggle
@@ -843,13 +895,22 @@ export const SubSellersView: React.FC<{
   const [createOpen, setCreateOpen] = useState(false);
   const [transferTarget, setTransferTarget] = useState<AccountRecord | null>(null);
   const [amount, setAmount] = useState('5');
+  const [transferBusy, setTransferBusy] = useState(false);
+  const transferLockRef = useRef(false);
 
   const handleTransfer = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!transferTarget) return;
-    if (await onTransferCredit(transferTarget.username, Number(amount) || 0)) {
-      setTransferTarget(null);
-      setAmount('5');
+    if (transferLockRef.current || !transferTarget) return;
+    transferLockRef.current = true;
+    setTransferBusy(true);
+    try {
+      if (await onTransferCredit(transferTarget.username, Number(amount) || 0)) {
+        setTransferTarget(null);
+        setAmount('5');
+      }
+    } finally {
+      transferLockRef.current = false;
+      setTransferBusy(false);
     }
   };
 
@@ -858,7 +919,7 @@ export const SubSellersView: React.FC<{
       <div className="page-split-head">
         <h1 className="page-split-title">
           <UsersIcon size={18} />
-          <span>SUB-SELLERS</span>
+          <span>Partner Network</span>
         </h1>
         <button type="button" className="btn-emerald" style={{ width: 'auto', height: 36, padding: '0 14px' }} onClick={() => setCreateOpen(true)}>
           <PlusIcon size={14} /><span>Create Account</span>
@@ -883,7 +944,9 @@ export const SubSellersView: React.FC<{
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <span className="mono-code tabular" style={{ fontWeight: 700, color: 'var(--accent-strong)' }}>${sub.balanceUsd.toFixed(2)}</span>
-                  <button type="button" className="btn-ghost" onClick={() => setTransferTarget(sub)}>Transfer</button>
+                  {isRootOwner && (
+                    <button type="button" className="btn-ghost" onClick={() => setTransferTarget(sub)}>Transfer</button>
+                  )}
                   <button
                     type="button"
                     className={sub.status === 'ACTIVE' ? 'btn-danger-outline' : 'btn-ghost'}
@@ -900,7 +963,6 @@ export const SubSellersView: React.FC<{
 
       <CreateAccountModal
         open={createOpen}
-        allowAdminRole={false}
         allowDiscount={parentDiscountPercent > 0}
         maxDiscountPercent={parentDiscountPercent}
         actorPermissions={parentPermissions}
@@ -912,12 +974,12 @@ export const SubSellersView: React.FC<{
         <div className="sheet-backdrop" onClick={() => setTransferTarget(null)} role="presentation">
           <form
             className="sheet-card"
-            style={{ background: '#0b111b', border: '1px solid var(--accent-border)', padding: 18, maxWidth: 400 }}
+            style={{ background: 'var(--panel-solid)', border: '1px solid var(--hairline-strong)', padding: 20, maxWidth: 400 }}
             onClick={(e) => e.stopPropagation()}
             onSubmit={handleTransfer}
           >
             <div className="drawer-head" style={{ marginBottom: 12 }}>
-              <strong style={{ fontFamily: 'var(--font-mono)', fontSize: 14 }}>TRANSFER -&gt; @{transferTarget.username}</strong>
+              <strong style={{ fontSize: 15, fontWeight: 600, color: 'var(--ink)' }}>Transfer · @{transferTarget.username}</strong>
               <button type="button" className="btn-ghost" style={{ height: 28, padding: '0 8px' }} onClick={() => setTransferTarget(null)}>
                 <CloseIcon size={14} />
               </button>
@@ -926,7 +988,9 @@ export const SubSellersView: React.FC<{
               <label className="field-label">Amount $ USD (Available: ${parentBalance.toFixed(2)})</label>
               <input type="number" min="0.01" step="0.01" className="text-input tabular" value={amount} onChange={(e) => setAmount(e.target.value)} required />
             </div>
-            <button type="submit" className="btn-primary">Send Balance</button>
+            <button type="submit" className="btn-primary" disabled={transferBusy}>
+              {transferBusy ? 'Sending...' : 'Send Balance'}
+            </button>
           </form>
         </div>
       )}

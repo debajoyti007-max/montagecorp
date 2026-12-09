@@ -7,6 +7,7 @@ import {
 } from '../../_lib/portalConfig.js';
 import {
   errorResponse,
+  handleRouteError,
   isInDownline,
   jsonResponse,
   readJsonBody,
@@ -51,7 +52,7 @@ export async function POST(request: Request): Promise<Response> {
       username?: string;
       email?: string;
       password?: string;
-      role?: 'reseller' | 'admin' | 'buyer';
+      role?: string;
       initialBalanceUsd?: number;
       permissions?: AccountPermissions;
       discountPercent?: number;
@@ -66,44 +67,55 @@ export async function POST(request: Request): Promise<Response> {
       return errorResponse('Forbidden: Buyer accounts cannot manage reseller accounts.', 403);
     }
 
-    const privileged = actor.role === 'owner' || actor.role === 'admin';
+    const isOwner = actor.role === 'owner';
 
     if (body.type === 'create') {
-      if (!privileged && !actor.permissions.subResellers) {
+      if (!isOwner && !actor.permissions.subResellers) {
         return errorResponse('Permission denied: Sub-seller creation is disabled.', 403);
       }
 
-      const requestedRole =
-        body.role === 'admin' ? 'admin' : body.role === 'buyer' ? 'buyer' : 'reseller';
-      if (requestedRole === 'admin' && actor.role !== 'owner') {
-        return errorResponse('Only Owners can create Admin accounts.', 403);
+      const roleInput =
+        body.role === undefined || body.role === null
+          ? 'reseller'
+          : typeof body.role === 'string'
+            ? body.role.trim().toLowerCase()
+            : '';
+      if (roleInput === 'admin') {
+        return errorResponse('Admin role has been removed. Supported account roles are Reseller and Buyer.', 403);
       }
-      if (requestedRole === 'buyer' && !privileged) {
-        return errorResponse('Only Owner or Admin can create Buyer accounts directly.', 403);
+      if (roleInput !== 'buyer' && roleInput !== 'reseller') {
+        return errorResponse('Unsupported account role. Expected buyer or reseller.', 400);
+      }
+
+      const requestedRole = roleInput;
+      if (requestedRole === 'buyer' && !isOwner) {
+        return errorResponse('Only Owner can create Buyer accounts directly.', 403);
       }
 
       const requestedPerms =
         requestedRole === 'buyer'
           ? sanitizeBuyerPermissions(body.permissions)
           : sanitizePermissions(body.permissions ?? DEFAULT_SELLER_PERMISSIONS);
-      const effectivePerms =
-        actor.role === 'reseller' ? clampResellerPermissions(requestedPerms, actor.permissions) : requestedPerms;
+      const effectivePerms = !isOwner ? clampResellerPermissions(requestedPerms, actor.permissions) : requestedPerms;
 
       const reqDisc = Math.min(90, Math.max(0, roundMoney(Number(body.discountPercent) || 0)));
-      const effectiveDisc = actor.role === 'reseller' ? Math.min(reqDisc, actor.discountPercent) : reqDisc;
+      const effectiveDisc =
+        requestedRole === 'buyer' ? 0 : !isOwner ? Math.min(reqDisc, actor.discountPercent) : reqDisc;
 
-      let effectiveAllowed = sanitizeAllowedProducts(body.allowedProducts);
-      if (actor.role === 'reseller' && actor.allowedProducts.length > 0) {
+      let effectiveAllowed = requestedRole === 'buyer' ? [] : sanitizeAllowedProducts(body.allowedProducts);
+      if (requestedRole !== 'buyer' && !isOwner && actor.allowedProducts.length > 0) {
         const intersected = effectiveAllowed.filter((id) => actor.allowedProducts.includes(id));
         effectiveAllowed = intersected.length > 0 ? intersected : [...actor.allowedProducts];
       }
 
+      const cleanTargetUsername = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
       const res = await sbRpc<{ success?: boolean; error?: string; username?: string; id?: string }>('rpc_montage_create_account', {
         p_actor_username: actor.username,
-        p_username: typeof body.username === 'string' ? body.username.trim().toLowerCase() : '',
+        p_username: cleanTargetUsername,
         p_password: typeof body.password === 'string' ? body.password : '',
         p_email: typeof body.email === 'string' ? body.email.trim() : '',
-        p_role: requestedRole === 'admin' ? 'admin' : 'reseller',
+        // Deployed rpc_montage_create_account only accepts reseller/admin; buyers follow up with PATCH + best-effort rollback.
+        p_role: 'reseller',
         p_initial_balance: Math.max(0, roundMoney(Number(body.initialBalanceUsd) || 0)),
         p_permissions: effectivePerms,
         p_discount_percent: effectiveDisc,
@@ -114,24 +126,46 @@ export async function POST(request: Request): Promise<Response> {
         return errorResponse(res?.error || 'Failed creating account.', 400);
       }
 
-      if (requestedRole === 'buyer' && res.id) {
-        await sbFetch(`/rest/v1/montage_accounts?id=eq.${encodeURIComponent(res.id)}`, {
-          method: 'PATCH',
-          headers: { Prefer: 'return=minimal' },
-          body: JSON.stringify({
-            role: 'buyer',
-            permissions: requestedPerms,
-            updated_at: new Date().toISOString()
-          })
-        });
+      if (requestedRole === 'buyer') {
+        const createdFilter = res.id
+          ? `id=eq.${encodeURIComponent(res.id)}`
+          : `username=eq.${encodeURIComponent((res.username || cleanTargetUsername).toLowerCase())}`;
+        try {
+          if (!res.id) {
+            throw new Error('Missing created account ID for buyer role assignment.');
+          }
+          await sbFetch(`/rest/v1/montage_accounts?id=eq.${encodeURIComponent(res.id)}`, {
+            method: 'PATCH',
+            headers: { Prefer: 'return=minimal' },
+            body: JSON.stringify({
+              role: 'buyer',
+              permissions: requestedPerms,
+              discount_percent: 0,
+              allowed_products: [],
+              updated_at: new Date().toISOString()
+            })
+          });
+        } catch (err) {
+          await sbFetch(`/rest/v1/montage_accounts?${createdFilter}`, {
+            method: 'DELETE',
+            headers: { Prefer: 'return=minimal' }
+          }).catch((delErr) => {
+            console.error(
+              'Buyer creation rollback failed; orphan reseller row may remain:',
+              res.id ?? cleanTargetUsername,
+              delErr
+            );
+          });
+          throw err;
+        }
       }
 
       return jsonResponse({ success: true, username: res.username, role: requestedRole });
     }
 
     if (body.type === 'permissions' || body.type === 'pricing') {
-      if (!privileged) {
-        return errorResponse('Permission denied: Only Owner or Admin can edit account access.', 403);
+      if (!isOwner) {
+        return errorResponse('Permission denied: Only Owner can edit account access.', 403);
       }
       const target = typeof body.targetUsername === 'string' ? body.targetUsername.trim().toLowerCase() : '';
       if (!target) {
@@ -145,9 +179,6 @@ export async function POST(request: Request): Promise<Response> {
       if (!targetRow) return errorResponse('Target account not found.', 404);
       if (targetRow.role.toLowerCase() === 'owner') {
         return errorResponse('Owner permissions cannot be restricted.', 403);
-      }
-      if (actor.role !== 'owner' && !isInDownline(allAccounts, actor.username, targetRow.username, false)) {
-        return errorResponse('Target account is outside your downline.', 403);
       }
 
       const patchPayload: Record<string, unknown> = {
@@ -188,20 +219,11 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     if (body.type === 'balance') {
-      if (!privileged) {
-        return errorResponse('Permission denied: Only Owner or Admin can adjust balances.', 403);
+      if (!isOwner) {
+        return errorResponse('Permission denied: Only Owner can adjust balances.', 403);
       }
       const target = typeof body.targetUsername === 'string' ? body.targetUsername.trim().toLowerCase() : '';
       if (!target) return errorResponse('Target username is required.', 400);
-
-      if (actor.role !== 'owner') {
-        const allAccounts = await sbFetch<DbAccountRow[]>(
-          '/rest/v1/montage_accounts?select=id,username,role,uplink&limit=500'
-        );
-        if (!isInDownline(allAccounts, actor.username, target, false)) {
-          return errorResponse('Target account is outside your downline.', 403);
-        }
-      }
 
       const res = await sbRpc<{ success?: boolean; error?: string }>('rpc_montage_adjust_balance', {
         p_actor_username: actor.username,
@@ -215,8 +237,8 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     if (body.type === 'ban') {
-      if (!privileged) {
-        return errorResponse('Permission denied: Only Owner or Admin can moderate accounts.', 403);
+      if (!isOwner && !actor.permissions.subResellers) {
+        return errorResponse('Permission denied: Only Owner or authorized partners can moderate accounts.', 403);
       }
       const target = typeof body.targetUsername === 'string' ? body.targetUsername.trim().toLowerCase() : '';
       if (!target) return errorResponse('Target username is required.', 400);
@@ -229,8 +251,8 @@ export async function POST(request: Request): Promise<Response> {
       if (targetRow.role.toLowerCase() === 'owner') {
         return errorResponse('Owner account cannot be banned.', 403);
       }
-      if (actor.role !== 'owner' && !isInDownline(allAccounts, actor.username, targetRow.username, false)) {
-        return errorResponse('Target account is outside your downline.', 403);
+      if (!isOwner && !isInDownline(allAccounts, actor.username, targetRow.username, false)) {
+        return errorResponse('Forbidden: You can only moderate accounts within your own downline.', 403);
       }
 
       const nextStatus = body.action === 'BAN' ? 'BANNED' : 'ACTIVE';
@@ -263,7 +285,6 @@ export async function POST(request: Request): Promise<Response> {
 
     return errorResponse('Unsupported account action.', 400);
   } catch (err) {
-    console.error('POST /api/accounts/manage error:', err);
-    return errorResponse(err instanceof Error ? err.message : 'Account operation failed.', 500);
+    return handleRouteError('POST /api/accounts/manage', err, 'Account operation failed.', 500, true);
   }
 }

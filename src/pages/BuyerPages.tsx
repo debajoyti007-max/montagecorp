@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createClientIdempotencyKey, toSafeHttpUrl, useDebouncedValue } from '../utils/async.ts';
 import { useEscapeKey } from '../utils/motion.ts';
 import type {
   BuyerOrderRecord,
@@ -38,6 +39,7 @@ export const BuyerStoreView: React.FC<{
     planSlot: string;
     buyerEmail: string;
     method: string;
+    idempotencyKey?: string;
   }) => Promise<{ order: BuyerOrderRecord; razorpay?: RazorpayCheckoutSession; remainingBalanceUsd?: number } | null>;
   onVerifyRazorpay: (payload: RazorpaySuccessResponse) => Promise<BuyerOrderRecord | null>;
   onCancelRazorpay?: (params: { orderId?: string; razorpayOrderId?: string }) => Promise<void>;
@@ -74,6 +76,9 @@ export const BuyerStoreView: React.FC<{
   const [method, setMethod] = useState<'WALLET' | 'RAZORPAY'>('RAZORPAY');
   const [receipt, setReceipt] = useState<BuyerOrderRecord | null>(null);
   const [busy, setBusy] = useState(false);
+  const orderLockRef = useRef(false);
+  const pendingOrderIdemKeysRef = useRef<Map<string, string>>(new Map());
+  const debouncedSearch = useDebouncedValue(search, 200);
 
   const rzpReady = isRazorpayReady(razorpay);
   const discountFactor =
@@ -104,13 +109,13 @@ export const BuyerStoreView: React.FC<{
   }, [isAuthenticated, isOwner, initialSelection, active, onConsumeInitialSelection, canBuyWithCredits, userBalanceUsd, discountFactor]);
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = debouncedSearch.trim().toLowerCase();
     return active.filter((p) => {
       if (platformFilter !== 'ALL' && p.platform !== platformFilter) return false;
       if (!q) return true;
       return p.name.toLowerCase().includes(q) || p.platform.toLowerCase().includes(q);
     });
-  }, [active, search, platformFilter]);
+  }, [active, debouncedSearch, platformFilter]);
 
   const handlePlanSelect = (prod: ProductItem, slot: string, priceUsd: number) => {
     if (!isAuthenticated) {
@@ -130,7 +135,7 @@ export const BuyerStoreView: React.FC<{
 
   const submitOrder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selected) return;
+    if (orderLockRef.current || !selected) return;
     if (!isAuthenticated) {
       onRequireLogin({
         productId: selected.product.id,
@@ -153,17 +158,26 @@ export const BuyerStoreView: React.FC<{
       return;
     }
 
+    orderLockRef.current = true;
     setBusy(true);
     let pendingOrderId = '';
     let pendingRzpOrderId = '';
+    const orderSig = `${selected.product.id}|${selected.planSlot}|${email.trim().toLowerCase()}|${method}`;
+    let idempotencyKey = pendingOrderIdemKeysRef.current.get(orderSig);
+    if (!idempotencyKey) {
+      idempotencyKey = createClientIdempotencyKey('ord');
+      pendingOrderIdemKeysRef.current.set(orderSig, idempotencyKey);
+    }
     try {
       const res = await onPlaceOrder({
         productId: selected.product.id,
         planSlot: selected.planSlot,
         buyerEmail: email,
-        method
+        method,
+        idempotencyKey
       });
       if (!res) return;
+      pendingOrderIdemKeysRef.current.delete(orderSig);
 
       if (method === 'RAZORPAY' && res.razorpay) {
         pendingOrderId = res.order.id;
@@ -190,6 +204,7 @@ export const BuyerStoreView: React.FC<{
         onNotify('error', err instanceof Error ? err.message : 'Checkout cancelled or failed');
       }
     } finally {
+      orderLockRef.current = false;
       setBusy(false);
     }
   };
@@ -197,15 +212,18 @@ export const BuyerStoreView: React.FC<{
   return (
     <div>
       <div className="page-split-head">
-        <h1 className="page-split-title">
-          <BoltIcon size={18} />
-          <span>PRODUCT SHOWCASE</span>
-        </h1>
-        <span className="rate-pill tabular">1 USDT = ₹{system.usdtToInrRate}</span>
+        <div>
+          <h1 className="page-split-title">
+            <BoltIcon size={19} />
+            <span>Catalog</span>
+          </h1>
+          <p className="page-subtitle">Instant digital licenses delivered upon confirmation</p>
+        </div>
+        <span className="rate-pill tabular">1 USD = ₹{system.usdtToInrRate}</span>
       </div>
 
       {receipt && (
-        <div className="cyber-frame glow-edge" style={{ marginBottom: 16 }}>
+        <div className="cyber-frame" style={{ marginBottom: 16 }}>
           <div className="page-split-head" style={{ marginBottom: 8 }}>
             <strong style={{ color: receipt.key === 'PENDING_REVIEW' ? 'var(--amber)' : '#49e6a8' }}>
               {receipt.key === 'PENDING_REVIEW'
@@ -285,38 +303,44 @@ export const BuyerStoreView: React.FC<{
           No matching products available right now.
         </div>
       ) : (
-        <div className="kpi-grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))' }}>
+        <div className="kpi-grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(265px, 1fr))' }}>
           {filtered.map((prod) => {
             const prices = prod.variants.map((v) => v.priceUsd);
             const minPrice = prices.length > 0 ? Math.min(...prices) : 0;
-            const totalStock = prod.variants.reduce((acc, v) => acc + (v.isCustom ? 99 : (v.stock ?? 0)), 0);
+            const knownStock = prod.variants.reduce(
+              (acc, v) => acc + (!v.isCustom && typeof v.stock === 'number' && Number.isFinite(v.stock) ? Math.max(0, v.stock) : 0),
+              0
+            );
+            const hasCustom = prod.variants.some((v) => v.isCustom);
             const hasStock = prod.variants.some((v) => v.isCustom || v.stock === undefined || v.stock > 0);
+            const stockLabel = !hasStock
+              ? 'Restocking'
+              : knownStock > 0
+                ? `${knownStock} in stock`
+                : hasCustom
+                  ? 'On demand'
+                  : 'Available';
             return (
               <button
                 key={prod.id}
                 type="button"
-                className="cyber-frame"
-                style={{
-                  textAlign: 'left',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  justifyContent: 'space-between',
-                  gap: 12,
-                  width: '100%'
-                }}
+                className="product-card"
                 onClick={() => setPopupProduct(prod)}
               >
                 <div>
-                  <div className="page-split-head" style={{ marginBottom: 8 }}>
-                    <strong style={{ fontSize: 15, color: 'var(--ink)' }}>{prod.name}</strong>
-                    <span className="status-pill active">v{prod.version}</span>
-                  </div>
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-                    <span className="rate-pill" style={{ fontSize: 11 }}>{prod.platform}</span>
-                    <span className={`status-pill ${hasStock ? 'completed' : 'pending'}`} style={{ fontSize: 10 }}>
-                      {hasStock ? `${totalStock} ready` : 'Restocking'}
+                  <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10, marginBottom: 10 }}>
+                    <strong style={{ fontSize: 15, fontWeight: 600, color: 'var(--ink)', lineHeight: 1.35 }}>
+                      {prod.name}
+                    </strong>
+                    <span className="rate-pill" style={{ height: 24, padding: '0 8px', fontSize: 11, flexShrink: 0 }}>
+                      {prod.platform}
                     </span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: hasStock ? '#4ade80' : 'var(--ink-dim)' }}>
+                    <span className="stock-dot" style={{ background: hasStock ? '#4ade80' : 'var(--ink-dim)' }} />
+                    <span>{stockLabel}</span>
+                    <span style={{ color: 'var(--ink-dim)' }}>·</span>
+                    <span style={{ color: 'var(--ink-muted)' }}>{prod.variants.length} {prod.variants.length === 1 ? 'plan' : 'plans'}</span>
                   </div>
                 </div>
 
@@ -326,22 +350,19 @@ export const BuyerStoreView: React.FC<{
                     alignItems: 'center',
                     justifyContent: 'space-between',
                     borderTop: '1px solid var(--hairline)',
-                    paddingTop: 10
+                    paddingTop: 12
                   }}
                 >
-                  <div>
-                    <div style={{ fontSize: 10, color: 'var(--ink-muted)', textTransform: 'uppercase' }}>
-                      {prod.variants.length} plans from
-                    </div>
-                    <div className="mono-code tabular" style={{ fontSize: 14, fontWeight: 700, color: 'var(--accent-strong)' }}>
-                      ${minPrice.toFixed(2)} · ₹{(minPrice * system.usdtToInrRate).toFixed(0)}
-                    </div>
+                  <div className="tabular" style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
+                    <span style={{ fontSize: 16, fontWeight: 700, color: 'var(--ink)' }}>
+                      ${minPrice.toFixed(2)}
+                    </span>
+                    <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+                      ₹{(minPrice * system.usdtToInrRate).toFixed(0)}
+                    </span>
                   </div>
-                  <span
-                    className="btn-ghost"
-                    style={{ height: 32, padding: '0 10px', fontSize: 12, borderColor: 'var(--accent-border)' }}
-                  >
-                    View Plans
+                  <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--accent-strong)' }}>
+                    Select plan →
                   </span>
                 </div>
               </button>
@@ -358,21 +379,19 @@ export const BuyerStoreView: React.FC<{
             role="dialog"
             aria-label={popupProduct.name}
             style={{
-              background: '#0b111b',
-              border: '1px solid var(--accent-border)',
               maxWidth: 520,
-              padding: 20,
+              padding: 22,
               overflowY: 'auto'
             }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="drawer-head" style={{ marginBottom: 12 }}>
+            <div className="drawer-head" style={{ marginBottom: 14 }}>
               <div>
-                <strong style={{ fontSize: 16, fontFamily: 'var(--font-mono)', color: '#fff' }}>
+                <strong style={{ fontSize: 17, fontWeight: 700, color: 'var(--ink)' }}>
                   {popupProduct.name}
                 </strong>
-                <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 3 }}>
-                  {popupProduct.platform} · v{popupProduct.version}
+                <div style={{ fontSize: 12.5, color: 'var(--ink-muted)', marginTop: 3 }}>
+                  {popupProduct.platform} · Instant license delivery
                 </div>
               </div>
               <button
@@ -388,20 +407,20 @@ export const BuyerStoreView: React.FC<{
             {!isAuthenticated && (
               <div
                 style={{
-                  fontSize: 12,
-                  color: 'var(--accent-strong)',
-                  background: 'var(--accent-soft)',
-                  border: '1px solid var(--accent-border)',
-                  borderRadius: 8,
-                  padding: '8px 12px',
-                  marginBottom: 12,
+                  fontSize: 12.5,
+                  color: 'var(--ink-muted)',
+                  background: 'rgba(255, 255, 255, 0.03)',
+                  border: '1px solid var(--hairline)',
+                  borderRadius: 10,
+                  padding: '10px 12px',
+                  marginBottom: 14,
                   display: 'flex',
                   alignItems: 'center',
                   gap: 8
                 }}
               >
-                <LockIcon size={13} />
-                <span>Select any plan below — sign in or create a buyer account to pay securely with Razorpay or Wallet Credits.</span>
+                <LockIcon size={14} />
+                <span>Choose any plan below — sign in on the next step to pay with Razorpay or Wallet.</span>
               </div>
             )}
 
@@ -409,31 +428,36 @@ export const BuyerStoreView: React.FC<{
               {popupProduct.variants.map((v) => {
                 const inStock = v.isCustom || v.stock === undefined || v.stock > 0;
                 return (
-                  <div key={v.id} className="data-row" style={{ opacity: inStock ? 1 : 0.55 }}>
+                  <div key={v.id} className="data-row" style={{ opacity: inStock ? 1 : 0.52 }}>
                     <div>
-                      <div style={{ fontSize: 14, fontWeight: 700 }}>{v.slot}</div>
-                      <div style={{ fontSize: 11, color: inStock ? 'var(--ink-muted)' : 'var(--amber)' }}>
+                      <div style={{ fontSize: 14, fontWeight: 600 }}>{v.slot}</div>
+                      <div style={{ fontSize: 12, color: inStock ? 'var(--ink-muted)' : 'var(--amber)', marginTop: 2 }}>
                         {v.isCustom
-                          ? 'Instant Generation'
+                          ? 'On-demand activation'
                           : v.stock !== undefined
                             ? v.stock > 0
-                              ? `${v.stock} in stock`
+                              ? `${v.stock} available`
                               : 'Out of stock'
                             : 'Available'}
                       </div>
                     </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                      <span className="mono-code tabular" style={{ fontWeight: 700, color: 'var(--accent-strong)' }}>
-                        ${(Math.round(v.priceUsd * discountFactor * 100) / 100).toFixed(2)} · ₹{Math.max(1, Math.round(v.priceUsd * discountFactor * system.usdtToInrRate))}
-                      </span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                      <div className="tabular" style={{ textAlign: 'right' }}>
+                        <div style={{ fontWeight: 700, fontSize: 14, color: 'var(--ink)' }}>
+                          ${(Math.round(v.priceUsd * discountFactor * 100) / 100).toFixed(2)}
+                        </div>
+                        <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                          ₹{Math.max(1, Math.round(v.priceUsd * discountFactor * system.usdtToInrRate))}
+                        </div>
+                      </div>
                       <button
                         type="button"
                         className={inStock ? 'btn-emerald' : 'btn-ghost'}
                         disabled={!inStock}
-                        style={{ width: 'auto', height: 34, padding: '0 14px', fontSize: 12 }}
+                        style={{ width: 'auto', height: 34, padding: '0 14px', fontSize: 13 }}
                         onClick={() => handlePlanSelect(popupProduct, v.slot, v.priceUsd)}
                       >
-                        {inStock ? (isAuthenticated ? 'Purchase' : 'Sign In & Buy') : 'Sold Out'}
+                        {inStock ? (isAuthenticated ? 'Continue' : 'Sign in to buy') : 'Sold out'}
                       </button>
                     </div>
                   </div>
@@ -449,13 +473,13 @@ export const BuyerStoreView: React.FC<{
         <div className="sheet-backdrop" onClick={() => setSelected(null)} role="presentation">
           <form
             className="sheet-card"
-            style={{ background: '#0b111b', border: '1px solid var(--accent-border)', padding: 18 }}
+            style={{ background: 'var(--panel-solid)', border: '1px solid var(--hairline-strong)', padding: 20 }}
             onClick={(e) => e.stopPropagation()}
             onSubmit={submitOrder}
           >
-            <div className="drawer-head" style={{ marginBottom: 12 }}>
-              <strong style={{ fontFamily: 'var(--font-mono)', fontSize: 14 }}>
-                CHECKOUT · {selected.product.name}
+            <div className="drawer-head" style={{ marginBottom: 14 }}>
+              <strong style={{ fontSize: 16, fontWeight: 700 }}>
+                Checkout · {selected.product.name}
               </strong>
               <button type="button" className="btn-ghost" style={{ height: 28, padding: '0 8px' }} onClick={() => setSelected(null)}>
                 <CloseIcon size={14} />
@@ -497,12 +521,12 @@ export const BuyerStoreView: React.FC<{
             </div>
 
             <div className="field-group">
-              <label className="field-label">DELIVERY EMAIL</label>
+              <label className="field-label">Delivery Email</label>
               <input type="email" className="text-input" value={email} onChange={(e) => setEmail(e.target.value)} required />
             </div>
 
             <div className="field-group">
-              <label className="field-label">PAYMENT METHOD</label>
+              <label className="field-label">Payment Method</label>
               <select
                 className="text-input"
                 value={method}
@@ -576,13 +600,13 @@ export const BuyerStoreView: React.FC<{
             >
               {busy
                 ? method === 'WALLET'
-                  ? 'Minting License Key...'
-                  : 'Opening Razorpay Checkout...'
+                  ? 'Issuing license...'
+                  : 'Opening Razorpay...'
                 : method === 'WALLET'
                   ? hasEnoughCredits
-                    ? `Buy Instantly ($${effPriceUsd.toFixed(2)})`
+                    ? `Complete Purchase ($${effPriceUsd.toFixed(2)})`
                     : 'Insufficient Wallet Credits'
-                  : `Pay ₹${effPriceInr} via Razorpay`}
+                  : `Pay ₹${effPriceInr} with Razorpay`}
             </button>
           </form>
         </div>
@@ -609,14 +633,20 @@ export const BuyerVerifyView: React.FC<{
 }> = ({ onVerify, onResetHwid }) => {
   const [keyInput, setKeyInput] = useState('');
   const [busy, setBusy] = useState(false);
+  const [resetting, setResetting] = useState(false);
   const [result, setResult] = useState<Awaited<ReturnType<typeof onVerify>>>(null);
+  const verifyLockRef = useRef(false);
+  const resetLockRef = useRef(false);
 
   const handleCheck = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (verifyLockRef.current || !keyInput.trim()) return;
+    verifyLockRef.current = true;
     setBusy(true);
     try {
       setResult(await onVerify(keyInput.trim()));
     } finally {
+      verifyLockRef.current = false;
       setBusy(false);
     }
   };
@@ -625,15 +655,15 @@ export const BuyerVerifyView: React.FC<{
     <div className="narrow-shell">
       <div className="section-hero-title">
         <h1>
-          <KeyIcon size={18} />
-          <span>VERIFY LICENSE</span>
+          <KeyIcon size={20} />
+          <span>Verify License</span>
         </h1>
-        <p>CHECK STATUS &amp; DEVICE BINDING</p>
+        <p>Check license validity, expiry, and bound device slots</p>
       </div>
 
-      <form className="cyber-frame glow-edge" onSubmit={handleCheck}>
+      <form className="cyber-frame" onSubmit={handleCheck}>
         <div className="field-group">
-          <label className="field-label">LICENSE KEY</label>
+          <label className="field-label">License Key</label>
           <input
             type="text"
             className="text-input mono-code"
@@ -661,8 +691,8 @@ export const BuyerVerifyView: React.FC<{
             <div className="summary-row"><span className="label">Expiry</span><span className="val">{result.expiresAt ? new Date(result.expiresAt).toLocaleDateString() : 'Unactivated'}</span></div>
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
-            {result.downloadUrl && (
-              <a href={result.downloadUrl} target="_blank" rel="noreferrer" className="btn-primary" style={{ textDecoration: 'none' }}>
+            {toSafeHttpUrl(result.downloadUrl) && (
+              <a href={toSafeHttpUrl(result.downloadUrl)} target="_blank" rel="noreferrer" className="btn-primary" style={{ textDecoration: 'none' }}>
                 Download Client
               </a>
             )}
@@ -670,13 +700,22 @@ export const BuyerVerifyView: React.FC<{
               <button
                 type="button"
                 className="btn-ghost"
+                disabled={resetting}
                 style={{ height: 46, padding: '0 14px' }}
                 onClick={async () => {
-                  await onResetHwid(result.key);
-                  setResult(await onVerify(result.key));
+                  if (resetLockRef.current) return;
+                  resetLockRef.current = true;
+                  setResetting(true);
+                  try {
+                    await onResetHwid(result.key);
+                    setResult(await onVerify(result.key));
+                  } finally {
+                    resetLockRef.current = false;
+                    setResetting(false);
+                  }
                 }}
               >
-                Reset HWID
+                {resetting ? 'Resetting...' : 'Reset HWID'}
               </button>
             )}
           </div>
@@ -698,14 +737,18 @@ export const BuyerOrdersView: React.FC<{
   const [tracked, setTracked] = useState<BuyerOrderRecord | null>(null);
   const [syncingId, setSyncingId] = useState('');
   const [busy, setBusy] = useState(false);
+  const trackLockRef = useRef(false);
 
   const handleTrack = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (trackLockRef.current || !orderId.trim() || !buyerEmail.trim()) return;
+    trackLockRef.current = true;
     setBusy(true);
     try {
       const found = await onTrackOrder(orderId.trim(), buyerEmail.trim());
       if (found) setTracked(found);
     } finally {
+      trackLockRef.current = false;
       setBusy(false);
     }
   };
@@ -713,10 +756,13 @@ export const BuyerOrdersView: React.FC<{
   return (
     <div>
       <div className="page-split-head">
-        <h1 className="page-split-title">
-          <HistoryIcon size={18} />
-          <span>MY ORDERS &amp; KEYS</span>
-        </h1>
+        <div>
+          <h1 className="page-split-title">
+            <HistoryIcon size={19} />
+            <span>My Orders</span>
+          </h1>
+          <p className="page-subtitle">View purchased licenses and verify pending payments</p>
+        </div>
       </div>
 
       <div className="cyber-frame" style={{ marginBottom: 14 }}>
@@ -779,7 +825,7 @@ export const BuyerOrdersView: React.FC<{
         )}
       </div>
 
-      <form className="cyber-frame glow-edge" style={{ marginBottom: 14 }} onSubmit={handleTrack}>
+      <form className="cyber-frame" style={{ marginBottom: 14 }} onSubmit={handleTrack}>
         <strong style={{ fontSize: 13, display: 'block', marginBottom: 10 }}>Lookup Any Order ID</strong>
         <div className="grid-2" style={{ marginBottom: 10 }}>
           <input
@@ -849,8 +895,8 @@ export const BuyerOrdersView: React.FC<{
                 <strong>{p.name}</strong>
                 <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>{p.platform} · v{p.version}</div>
               </div>
-              {p.downloadUrl ? (
-                <a href={p.downloadUrl} target="_blank" rel="noreferrer" className="btn-ghost" style={{ textDecoration: 'none' }}>
+              {toSafeHttpUrl(p.downloadUrl) ? (
+                <a href={toSafeHttpUrl(p.downloadUrl)} target="_blank" rel="noreferrer" className="btn-ghost" style={{ textDecoration: 'none' }}>
                   Download
                 </a>
               ) : (
@@ -886,7 +932,7 @@ export const BuyerWalletView: React.FC<{
             <span>Wallet Top-Up Disabled</span>
           </div>
           <p style={{ margin: '8px 0 0', fontSize: 13, color: 'var(--ink-muted)' }}>
-            Your account permission does not allow self-service credit deposits. Contact your admin to add credits or enable top-ups.
+            Your account permission does not allow self-service credit deposits. Contact the Owner to add credits or enable top-ups.
           </p>
         </div>
       </div>

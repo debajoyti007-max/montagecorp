@@ -1,7 +1,9 @@
 import { roundMoney } from '../../_lib/portalConfig.js';
+import { enforceRateLimit } from '../../_lib/rateLimit.js';
 import {
   errorResponse,
   extractBearerToken,
+  handleRouteError,
   jsonResponse,
   loadProducts,
   resolveApiKeyAccount
@@ -22,6 +24,15 @@ export async function GET(request: Request): Promise<Response> {
     if (actor.role !== 'owner' && !actor.permissions.apiAccess) {
       return errorResponse('Forbidden: API access is disabled on this account.', 403);
     }
+
+    const catalogGate = enforceRateLimit(request, {
+      bucket: 'v1_catalog_actor',
+      keySuffix: actor.username.toLowerCase(),
+      limit: 60,
+      windowMs: 60_000,
+      message: 'Catalog API rate limit exceeded.'
+    });
+    if (catalogGate.blockedResponse) return catalogGate.blockedResponse;
 
     const products = await loadProducts();
     const active = products.filter(
@@ -74,7 +85,6 @@ export async function GET(request: Request): Promise<Response> {
       catalog
     });
   } catch (err) {
-    console.error('GET /api/v1/catalog error:', err);
-    return errorResponse(err instanceof Error ? err.message : 'Failed to load catalog.', 500);
+    return handleRouteError('GET /api/v1/catalog', err, 'Failed to load catalog.');
   }
 }

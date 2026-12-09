@@ -70,7 +70,7 @@ export const DEFAULT_SELLER_PERMISSIONS: AccountPermissions = {
 };
 
 export function defaultPageForRole(role: PortalRole): NavPage {
-  if (role === 'owner' || role === 'admin') return 'admin-overview';
+  if (role === 'owner') return 'admin-overview';
   if (role === 'buyer') return 'buyer-store';
   return 'key-generator';
 }

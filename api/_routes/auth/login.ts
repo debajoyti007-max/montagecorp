@@ -1,5 +1,6 @@
 import { mapPermissionsFromDb, normalizeRole, roundMoney } from '../../_lib/portalConfig.js';
-import { errorResponse, jsonResponse, readJsonBody, sbRpc } from '../../_lib/supabase.js';
+import { enforceRateLimit, releaseRateLimitHit } from '../../_lib/rateLimit.js';
+import { errorResponse, handleRouteError, jsonResponse, readJsonBody, sbRpc } from '../../_lib/supabase.js';
 
 export async function POST(request: Request): Promise<Response> {
   try {
@@ -10,6 +11,36 @@ export async function POST(request: Request): Promise<Response> {
     if (!username || !password) {
       return errorResponse('Username and password are required.', 400);
     }
+
+    const ipGate = enforceRateLimit(request, {
+      bucket: 'auth_login_ip',
+      scope: 'ip',
+      limit: 30,
+      windowMs: 10 * 60_000,
+      message: 'Too many sign-in attempts from your network. Please wait a few minutes before retrying.'
+    });
+    if (ipGate.blockedResponse) return ipGate.blockedResponse;
+
+    const usernameLower = username.toLowerCase();
+    const ipUserGate = enforceRateLimit(request, {
+      bucket: 'auth_login_ip_user',
+      keySuffix: usernameLower,
+      scope: 'ip+key',
+      limit: 6,
+      windowMs: 5 * 60_000,
+      message: 'Too many failed sign-in attempts for this account from your network. Please wait a few minutes.'
+    });
+    if (ipUserGate.blockedResponse) return ipUserGate.blockedResponse;
+
+    const globalUserGate = enforceRateLimit(request, {
+      bucket: 'auth_login_user_global',
+      keySuffix: usernameLower,
+      scope: 'key',
+      limit: 90,
+      windowMs: 10 * 60_000,
+      message: 'Account sign-in temporarily throttled due to repeated failed attempts. Please wait before retrying.'
+    });
+    if (globalUserGate.blockedResponse) return globalUserGate.blockedResponse;
 
     const res = await sbRpc<{
       success?: boolean;
@@ -34,6 +65,10 @@ export async function POST(request: Request): Promise<Response> {
       return errorResponse(res?.error || 'Invalid credentials.', 401);
     }
 
+    releaseRateLimitHit(request, { bucket: 'auth_login_ip', scope: 'ip' });
+    releaseRateLimitHit(request, { bucket: 'auth_login_ip_user', keySuffix: usernameLower, scope: 'ip+key' });
+    releaseRateLimitHit(request, { bucket: 'auth_login_user_global', keySuffix: usernameLower, scope: 'key' });
+
     return jsonResponse({
       success: true,
       sessionToken: res.session_token,
@@ -49,7 +84,6 @@ export async function POST(request: Request): Promise<Response> {
       }
     });
   } catch (err) {
-    console.error('POST /api/auth/login failed:', err);
-    return errorResponse('Authentication service unavailable.', 500);
+    return handleRouteError('POST /api/auth/login', err, 'Authentication service unavailable.', 500);
   }
 }

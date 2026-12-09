@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { BoltIcon, LockIcon } from '../components/Icons.tsx';
 
 interface LoginPageProps {
@@ -24,10 +24,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
+  const submitLockRef = useRef(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!username.trim() || !password) return;
+    if (submitLockRef.current || !username.trim() || !password) return;
+    submitLockRef.current = true;
     setBusy(true);
     try {
       if (mode === 'setup' && onSetupOwner) {
@@ -52,6 +54,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         await onLogin(username.trim(), password);
       }
     } finally {
+      submitLockRef.current = false;
       setBusy(false);
     }
   };
@@ -59,22 +62,22 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   return (
     <div className="login-wrap">
       <div className="narrow-shell" style={{ width: '100%' }}>
-        <div className="section-hero-title" style={{ marginBottom: 18 }}>
+        <div className="section-hero-title" style={{ marginBottom: 20 }}>
           <h1>
             <span className="brand-mark-dot" />
-            <span>MONTAGE CORPORATION</span>
+            <span>Montage Corporation</span>
           </h1>
           <p>
             {mode === 'setup'
-              ? 'INITIALIZE ROOT OWNER'
+              ? 'Configure root owner access for your workspace'
               : mode === 'register'
-                ? 'CREATE BUYER ACCOUNT'
-                : 'BUYER, RESELLER & ADMIN SIGN IN'}
+                ? 'Create a buyer account to track orders and manage credits'
+                : 'Sign in to access your storefront orders, licenses, and wallet'}
           </p>
         </div>
 
         {pendingSummary && (
-          <div className="cyber-frame glow-edge" style={{ marginBottom: 12, padding: '10px 14px' }}>
+          <div className="cyber-frame" style={{ marginBottom: 12, padding: '10px 14px' }}>
             <div style={{ fontSize: 11, color: 'var(--ink-muted)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
               Sign in required to complete selection
             </div>
@@ -84,7 +87,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           </div>
         )}
 
-        <form className="cyber-frame glow-edge" onSubmit={handleSubmit}>
+        <form className="cyber-frame" onSubmit={handleSubmit}>
           {mode !== 'setup' && (
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, marginBottom: 14 }}>
               <button
@@ -118,7 +121,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 
           {mode === 'setup' && (
             <div className="field-group">
-              <label className="field-label">SETUP KEY</label>
+              <label className="field-label">Setup Key</label>
               <input
                 type="password"
                 className="text-input mono-code"
@@ -131,11 +134,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           )}
 
           <div className="field-group">
-            <label className="field-label">USERNAME</label>
+            <label className="field-label">Username</label>
             <input
               type="text"
               className="text-input"
-              placeholder="Username"
+              placeholder="Enter username"
               autoComplete="username"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
@@ -145,7 +148,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 
           {(mode === 'register' || mode === 'setup') && (
             <div className="field-group">
-              <label className="field-label">EMAIL</label>
+              <label className="field-label">Email Address</label>
               <input
                 type="email"
                 className="text-input"
@@ -160,7 +163,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 
           <div className="field-group" style={{ marginBottom: 18 }}>
             <label className="field-label">
-              {mode === 'register' ? 'PASSWORD (MIN 6 CHARS)' : 'PASSWORD'}
+              {mode === 'register' ? 'Password (min 6 characters)' : 'Password'}
             </label>
             <input
               type="password"
@@ -207,7 +210,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             onClick={onBackToShowcase}
           >
             <BoltIcon size={14} />
-            <span>Back to Catalog Showcase</span>
+            <span>Back to Catalog</span>
           </button>
         </form>
       </div>

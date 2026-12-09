@@ -146,9 +146,68 @@ export function errorResponse(message: string, status = 400, extra?: Record<stri
   return jsonResponse({ success: false, error: message, ...(extra ?? {}) }, status);
 }
 
-export async function readJsonBody<T = Record<string, unknown>>(request: Request): Promise<T> {
+export function handleRouteError(
+  label: string,
+  err: unknown,
+  fallbackMessage: string,
+  fallbackStatus = 500,
+  exposeUnexpectedMessage = false
+): Response {
+  const status = err instanceof HttpError ? err.status : fallbackStatus;
+  if (!(err instanceof HttpError) || err.status >= 500) {
+    console.error(`${label} error:`, err);
+  }
+  const message =
+    err instanceof HttpError || exposeUnexpectedMessage
+      ? err instanceof Error && err.message
+        ? err.message
+        : fallbackMessage
+      : fallbackMessage;
+  return errorResponse(message, status);
+}
+
+export async function readJsonBody<T = Record<string, unknown>>(
+  request: Request,
+  maxBytes = 128 * 1024
+): Promise<T> {
+  const contentLengthHeader = request.headers.get('content-length');
+  if (contentLengthHeader) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      throw new HttpError('Request payload too large.', 413);
+    }
+  }
+
+  let text = '';
+  if (request.body) {
+    const reader = request.body.getReader();
+    const decoder = new TextDecoder();
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          totalBytes += value.byteLength;
+          if (totalBytes > maxBytes) {
+            await reader.cancel().catch(() => {});
+            throw new HttpError('Request payload too large.', 413);
+          }
+          text += decoder.decode(value, { stream: true });
+        }
+      }
+      text += decoder.decode();
+    } finally {
+      reader.releaseLock();
+    }
+  } else {
+    text = await request.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw new HttpError('Request payload too large.', 413);
+    }
+  }
+
   try {
-    const text = await request.text();
     if (!text.trim()) return {} as T;
     return JSON.parse(text) as T;
   } catch {
@@ -183,7 +242,11 @@ export async function sbFetch<T = unknown>(path: string, init: RequestInit = {})
     headers.set('Content-Type', 'application/json');
   }
 
-  const res = await fetch(`${url}${path}`, { ...init, headers });
+  const res = await fetch(`${url}${path}`, {
+    ...init,
+    headers,
+    signal: init.signal ?? AbortSignal.timeout(12_000)
+  });
   const text = await res.text();
   let parsed: unknown = null;
   try {
@@ -230,7 +293,7 @@ function mapAccountToActor(row: DbAccountRow, sessionToken = ''): SessionActor {
     balanceUsd: roundMoney(Number(row.balance_usd) || 0),
     uplink: row.uplink || 'system',
     status: String(row.status || 'ACTIVE').toUpperCase(),
-    permissions: mapPermissionsFromDb(row.permissions, row.role),
+    permissions: mapPermissionsFromDb(row.permissions, role),
     discountPercent,
     allowedProducts,
     sessionToken

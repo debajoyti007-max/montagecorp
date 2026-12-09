@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useEscapeKey } from '../utils/motion.ts';
 import { DEFAULT_SELLER_PERMISSIONS } from '../data/constants.ts';
 import type { AccountPermissions, ProductItem } from '../types/portal.ts';
@@ -6,7 +6,6 @@ import { CloseIcon } from './Icons.tsx';
 
 interface CreateAccountModalProps {
   open: boolean;
-  allowAdminRole: boolean;
   allowBuyerRole?: boolean;
   allowDiscount?: boolean;
   maxDiscountPercent?: number;
@@ -16,7 +15,7 @@ interface CreateAccountModalProps {
     username: string;
     email: string;
     password: string;
-    role: 'reseller' | 'admin' | 'buyer';
+    role: 'reseller' | 'buyer';
     initialBalanceUsd: number;
     permissions: AccountPermissions;
     discountPercent?: number;
@@ -64,7 +63,6 @@ function initialPermsForActor(actorPermissions?: AccountPermissions): AccountPer
 
 export const CreateAccountModal: React.FC<CreateAccountModalProps> = ({
   open,
-  allowAdminRole,
   allowBuyerRole = false,
   allowDiscount = false,
   maxDiscountPercent = 90,
@@ -76,12 +74,13 @@ export const CreateAccountModal: React.FC<CreateAccountModalProps> = ({
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [role, setRole] = useState<'reseller' | 'admin' | 'buyer'>('reseller');
+  const [role, setRole] = useState<'reseller' | 'buyer'>('reseller');
   const [balance, setBalance] = useState('0');
   const [discountPercent, setDiscountPercent] = useState('0');
   const [allowedProducts, setAllowedProducts] = useState<string[]>([]);
   const [permissions, setPermissions] = useState<AccountPermissions>(() => initialPermsForActor(actorPermissions));
   const [busy, setBusy] = useState(false);
+  const submitLockRef = useRef(false);
   useEscapeKey(open, onClose);
 
   useEffect(() => {
@@ -103,6 +102,8 @@ export const CreateAccountModal: React.FC<CreateAccountModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitLockRef.current) return;
+    submitLockRef.current = true;
     setBusy(true);
     try {
       const clampedDiscount = Math.min(maxDiscountPercent, Math.max(0, Number(discountPercent) || 0));
@@ -126,6 +127,7 @@ export const CreateAccountModal: React.FC<CreateAccountModalProps> = ({
         onClose();
       }
     } finally {
+      submitLockRef.current = false;
       setBusy(false);
     }
   };
@@ -140,8 +142,8 @@ export const CreateAccountModal: React.FC<CreateAccountModalProps> = ({
         className="sheet-card"
         style={{
           maxWidth: 560,
-          background: '#0b111b',
-          border: '1px solid rgba(16, 185, 129, 0.35)',
+          background: 'var(--panel-solid)',
+          border: '1px solid var(--hairline-strong)',
           padding: 20,
           overflowY: 'auto'
         }}
@@ -149,7 +151,7 @@ export const CreateAccountModal: React.FC<CreateAccountModalProps> = ({
         onSubmit={handleSubmit}
       >
         <div className="drawer-head" style={{ marginBottom: 14 }}>
-          <strong style={{ fontSize: 15, color: '#34d399', fontFamily: 'var(--font-mono)' }}>
+          <strong style={{ fontSize: 16, fontWeight: 600, color: 'var(--ink)' }}>
             Create Account
           </strong>
           <button type="button" className="btn-ghost" style={{ height: 28, padding: '0 8px' }} onClick={onClose}>
@@ -189,9 +191,9 @@ export const CreateAccountModal: React.FC<CreateAccountModalProps> = ({
           <select
             className="text-input"
             value={role}
-            disabled={!allowAdminRole && !allowBuyerRole}
+            disabled={!allowBuyerRole}
             onChange={(e) => {
-              const nextRole = e.target.value as 'reseller' | 'admin' | 'buyer';
+              const nextRole = e.target.value as 'reseller' | 'buyer';
               setRole(nextRole);
               if (nextRole === 'buyer') {
                 setPermissions({
@@ -211,9 +213,8 @@ export const CreateAccountModal: React.FC<CreateAccountModalProps> = ({
               }
             }}
           >
-            <option value="reseller">Seller / Reseller (Bonus &amp; Bulk Keys)</option>
+            <option value="reseller">Seller / Reseller (Bulk Keys &amp; Portal)</option>
             {allowBuyerRole && <option value="buyer">Buyer (1:1 Wallet Credits &amp; Store)</option>}
-            {allowAdminRole && <option value="admin">Admin</option>}
           </select>
         </div>
 
@@ -242,7 +243,7 @@ export const CreateAccountModal: React.FC<CreateAccountModalProps> = ({
         </div>
 
         <div className="field-label" style={{ color: 'var(--ink-muted)', marginBottom: 8 }}>
-          <span>ACCOUNT PERMISSIONS</span>
+          <span>Account Permissions</span>
         </div>
 
         <div className="perm-grid" style={{ marginBottom: products.length > 0 && allowDiscount ? 14 : 0 }}>
@@ -261,7 +262,7 @@ export const CreateAccountModal: React.FC<CreateAccountModalProps> = ({
         {allowDiscount && products.length > 0 && (
           <>
             <div className="field-label" style={{ color: 'var(--ink-muted)', marginBottom: 6 }}>
-              <span>ALLOWED PRODUCTS ({allowedProducts.length === 0 ? 'All Active' : `${allowedProducts.length} selected`})</span>
+              <span>Allowed Products ({allowedProducts.length === 0 ? 'All Active' : `${allowedProducts.length} selected`})</span>
             </div>
             <div className="perm-grid">
               {products.map((p) => {

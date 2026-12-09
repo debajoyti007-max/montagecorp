@@ -1,5 +1,5 @@
-import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react';
-import { getSessionToken, portalApi, readPublicBootstrapCache } from './api/client.ts';
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { getSessionToken, invalidateBootstrapDedup, portalApi, readPublicBootstrapCache } from './api/client.ts';
 import { DrawerMenu } from './components/DrawerMenu.tsx';
 import { StorefrontFooter } from './components/StorefrontFooter.tsx';
 import { TopBar } from './components/TopBar.tsx';
@@ -93,6 +93,7 @@ export const App: React.FC = () => {
     return !(cached && Array.isArray(cached.products) && cached.products.length > 0 && !getSessionToken());
   });
   const [toast, setToast] = useState<ToastState | null>(null);
+  const bootstrapSeqRef = useRef(0);
 
   const notify = useCallback((kind: ToastState['kind'], message: string) => {
     setToast({ kind, message });
@@ -118,9 +119,13 @@ export const App: React.FC = () => {
   }, [theme]);
 
   const refreshPortal = useCallback(
-    async (keepView = true, fresh = false) => {
+    async (keepView = true, fresh = false): Promise<boolean> => {
+      const seq = ++bootstrapSeqRef.current;
       try {
         const payload = await portalApi.fetchBootstrap(fresh);
+        if (seq !== bootstrapSeqRef.current) {
+          return false;
+        }
         setData(payload);
         if (!keepView) {
           if (payload.user) {
@@ -132,8 +137,10 @@ export const App: React.FC = () => {
             setActivePage('buyer-store');
           }
         }
+        return true;
       } catch (err) {
         notify('error', err instanceof Error ? err.message : 'Failed to load portal data');
+        return false;
       } finally {
         setLoading(false);
       }
@@ -186,6 +193,7 @@ export const App: React.FC = () => {
 
   const handleLogout = async () => {
     await portalApi.logout();
+    invalidateBootstrapDedup();
     setPendingPurchase(null);
     setAuthScreen(false);
     setData((prev) => ({ ...prev, user: null }));
@@ -200,8 +208,8 @@ export const App: React.FC = () => {
 
   const navigatePortal = useCallback(
     (page: NavPage) => {
-      if (page.startsWith('admin-') && currentUser && (currentUser.role === 'owner' || currentUser.role === 'admin')) {
-        setRoleView(currentUser.role);
+      if (page.startsWith('admin-') && currentUser && currentUser.role === 'owner') {
+        setRoleView('owner');
       } else if (
         page === 'dashboard' ||
         page === 'add-balance' ||
@@ -266,6 +274,7 @@ export const App: React.FC = () => {
         actualRole={currentUser?.role}
         username={currentUser?.username}
         balanceUsd={currentUser?.balanceUsd ?? 0}
+        supplierBalance={currentUser?.role === 'owner' ? data.supplierBalance : undefined}
         activeTheme={theme}
         alerts={data.activities.slice(0, 6).map((a) => ({ id: a.id, title: a.title, detail: a.details }))}
         onNavigate={(page) => {
@@ -321,13 +330,13 @@ export const App: React.FC = () => {
         <>
         {hasSession && currentUser && currentUser.role !== 'buyer' && (
           <div className="portal-switcher-bar" role="navigation" aria-label="Portal Switcher">
-            {(currentUser.role === 'owner' || currentUser.role === 'admin') && (
+            {currentUser.role === 'owner' && (
               <button
                 type="button"
-                className={`portal-switch-pill ${(effectiveRoleView === 'owner' || effectiveRoleView === 'admin') && activePage !== 'admin-accounts' && activePage !== 'admin-deposits' ? 'is-active' : ''}`}
+                className={`portal-switch-pill ${effectiveRoleView === 'owner' && activePage !== 'admin-accounts' && activePage !== 'admin-deposits' ? 'is-active' : ''}`}
                 onClick={() => navigatePortal('admin-overview')}
               >
-                Admin Control
+                Overview
               </button>
             )}
             <button
@@ -335,31 +344,31 @@ export const App: React.FC = () => {
               className={`portal-switch-pill ${effectiveRoleView === 'reseller' && activePage !== 'add-balance' ? 'is-active' : ''}`}
               onClick={() => navigatePortal('dashboard')}
             >
-              Reseller Credits &amp; Key Gen
+              Reseller Desk
             </button>
             <button
               type="button"
               className={`portal-switch-pill ${activePage === 'add-balance' ? 'is-active' : ''}`}
               onClick={() => navigatePortal('add-balance')}
             >
-              Add Balance (Tiers)
+              Add Funds
             </button>
-            {(currentUser.role === 'owner' || currentUser.role === 'admin') && (
+            {currentUser.role === 'owner' && (
               <button
                 type="button"
                 className={`portal-switch-pill ${activePage === 'admin-accounts' ? 'is-active' : ''}`}
                 onClick={() => navigatePortal('admin-accounts')}
               >
-                Accounts &amp; Wallets ({data.accounts.length})
+                Accounts ({data.accounts.length})
               </button>
             )}
-            {(currentUser.role === 'owner' || currentUser.role === 'admin') && (
+            {currentUser.role === 'owner' && (
               <button
                 type="button"
                 className={`portal-switch-pill ${activePage === 'admin-deposits' ? 'is-active' : ''}`}
                 onClick={() => navigatePortal('admin-deposits')}
               >
-                Deposit Queue{pendingDeposits + pendingOrders > 0 ? ` (${pendingDeposits + pendingOrders})` : ''}
+                Payments{pendingDeposits + pendingOrders > 0 ? ` (${pendingDeposits + pendingOrders})` : ''}
               </button>
             )}
             <button
@@ -386,7 +395,7 @@ export const App: React.FC = () => {
                 className={`portal-switch-pill ${activePage === 'buyer-wallet' ? 'is-active' : ''}`}
                 onClick={() => navigatePortal('buyer-wallet')}
               >
-                Wallet &amp; Credits (${currentUser.balanceUsd.toFixed(2)})
+                Wallet (${currentUser.balanceUsd.toFixed(2)})
               </button>
             )}
             <button
@@ -394,7 +403,7 @@ export const App: React.FC = () => {
               className={`portal-switch-pill ${activePage === 'buyer-orders' ? 'is-active' : ''}`}
               onClick={() => navigatePortal('buyer-orders')}
             >
-              My Orders ({data.buyerOrders.length})
+              Orders ({data.buyerOrders.length})
             </button>
             <button
               type="button"
@@ -418,7 +427,7 @@ export const App: React.FC = () => {
             userDiscountPercent={currentUser?.discountPercent ?? 0}
             canBuyWithCredits={
               currentUser
-                ? currentUser.role === 'owner' || currentUser.role === 'admin' || currentUser.permissions.generateKeys
+                ? currentUser.role === 'owner' || currentUser.permissions.generateKeys
                 : false
             }
             isOwner={currentUser?.role === 'owner'}
@@ -430,13 +439,13 @@ export const App: React.FC = () => {
                 const res = await portalApi.placeBuyerOrder(payload);
                 setData((prev) => ({
                   ...prev,
-                  buyerOrders: [res.order, ...prev.buyerOrders],
+                  buyerOrders: [res.order, ...prev.buyerOrders.filter((o) => o.id !== res.order.id)],
                   ...(prev.user && typeof res.remainingBalanceUsd === 'number'
                     ? { user: { ...prev.user, balanceUsd: res.remainingBalanceUsd } }
                     : {})
                 }));
                 if (res.order.status === 'COMPLETED') {
-                  void refreshPortal(true, true);
+                  void refreshPortal(true, false);
                   notify('success', 'Key delivered from Wallet Credits');
                 }
                 return res;
@@ -489,7 +498,6 @@ export const App: React.FC = () => {
             deposits={data.deposits}
             canAddCredits={
               currentUser.role === 'owner' ||
-              currentUser.role === 'admin' ||
               currentUser.permissions.addBalance ||
               currentUser.permissions.deposits
             }
@@ -604,7 +612,7 @@ export const App: React.FC = () => {
                 setData((prev) =>
                   prev.user ? { ...prev, user: { ...prev.user, balanceUsd: res.remainingBalanceUsd } } : prev
                 );
-                void refreshPortal(true, true);
+                void refreshPortal(true, false);
                 notify('success', `Generated ${res.keys.length} key(s)`);
                 return res.keys;
               } catch (err) {
@@ -669,8 +677,8 @@ export const App: React.FC = () => {
         {currentUser && currentUser.role !== 'buyer' && activePage === 'key-history' && (
           <KeyHistoryView
             keys={data.keys}
-            canDeviceReset={currentUser.role === 'owner' || currentUser.role === 'admin' || currentUser.permissions.deviceReset}
-            canResetKeys={currentUser.role === 'owner' || currentUser.role === 'admin' || currentUser.permissions.resetKeys}
+            canDeviceReset={currentUser.role === 'owner' || currentUser.permissions.deviceReset}
+            canResetKeys={currentUser.role === 'owner' || currentUser.permissions.resetKeys}
             onKeyAction={async (action, key) => {
               try {
                 await portalApi.keyAction({ action, licenseKey: key });
@@ -727,6 +735,7 @@ export const App: React.FC = () => {
             parentBalance={currentUser.balanceUsd}
             parentPermissions={currentUser.permissions}
             parentDiscountPercent={currentUser.discountPercent ?? 0}
+            isRootOwner={currentUser.role === 'owner'}
             onCreateAccount={async (payload) => {
               try {
                 await portalApi.createAccount(payload);
@@ -775,8 +784,8 @@ export const App: React.FC = () => {
           />
         )}
 
-        {/* Admin & Owner Views */}
-        {currentUser && (currentUser.role === 'owner' || currentUser.role === 'admin') && (
+        {/* Owner Control Views */}
+        {currentUser && currentUser.role === 'owner' && (
           <>
             {activePage === 'admin-overview' && (
               <AdminOverviewView
@@ -787,6 +796,7 @@ export const App: React.FC = () => {
                 productsCount={data.products.length}
                 financeSummary={data.financeSummary}
                 supplier={data.supplier}
+                supplierBalance={data.supplierBalance}
                 onSyncSupplier={async () => {
                   try {
                     const res = await portalApi.syncSupplierCatalog();
@@ -794,6 +804,11 @@ export const App: React.FC = () => {
                     notify('success', `Synced ${res.syncedCount} products (${res.variantCount} durations)`);
                   } catch (err) {
                     notify('error', err instanceof Error ? err.message : 'Supplier sync failed');
+                  }
+                }}
+                onRefreshBalance={async () => {
+                  if (await refreshPortal(true, true)) {
+                    notify('info', 'Refreshed supplier balance');
                   }
                 }}
                 onNavigate={navigatePortal}

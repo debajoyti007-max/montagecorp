@@ -1,5 +1,7 @@
+import { clearDuplicateBurst, enforceRateLimit, guardDuplicateBurst } from '../../_lib/rateLimit.js';
 import {
   errorResponse,
+  handleRouteError,
   jsonResponse,
   mintLicenseKeys,
   readJsonBody,
@@ -7,6 +9,7 @@ import {
 } from '../../_lib/supabase.js';
 
 export async function POST(request: Request): Promise<Response> {
+  let activeBurstKey = '';
   try {
     const actor = await resolveSessionAccount(request);
     if (!actor) {
@@ -17,6 +20,15 @@ export async function POST(request: Request): Promise<Response> {
       return errorResponse('Forbidden: Buyer accounts must purchase licenses through Storefront checkout.', 403);
     }
 
+    const actorGate = enforceRateLimit(request, {
+      bucket: 'keys_generate_actor',
+      keySuffix: actor.username.toLowerCase(),
+      limit: 25,
+      windowMs: 60_000,
+      message: 'License generation rate limit exceeded. Please wait a moment and try again.'
+    });
+    if (actorGate.blockedResponse) return actorGate.blockedResponse;
+
     const body = await readJsonBody<{
       productId?: string;
       planSlot?: string;
@@ -26,6 +38,15 @@ export async function POST(request: Request): Promise<Response> {
       prefix?: string;
       idempotencyKey?: string;
     }>(request);
+
+    if (!body.idempotencyKey) {
+      const burstKey = `keys_gen:${actor.username.toLowerCase()}:${body.productId || ''}:${body.planSlot || ''}:${body.durationId ?? ''}:${body.quantity ?? 1}:${body.devicesMax ?? 1}:${body.prefix || 'MONTAGE'}`;
+      const dup = guardDuplicateBurst(burstKey, 1500);
+      if (!dup.allowed) {
+        return errorResponse('Duplicate key generation request ignored — please wait a second.', 429);
+      }
+      activeBurstKey = burstKey;
+    }
 
     const result = await mintLicenseKeys({
       actor,
@@ -48,8 +69,9 @@ export async function POST(request: Request): Promise<Response> {
       idempotent: result.idempotent
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Failed to generate keys.';
-    console.error('POST /api/keys/generate error:', err);
-    return errorResponse(message, 400);
+    if (activeBurstKey) {
+      clearDuplicateBurst(activeBurstKey);
+    }
+    return handleRouteError('POST /api/keys/generate', err, 'Failed to generate keys.', 400, true);
   }
 }

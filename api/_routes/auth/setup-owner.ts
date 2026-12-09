@@ -1,5 +1,5 @@
 import { OWNER_PERMISSIONS } from '../../_lib/portalConfig.js';
-import { errorResponse, jsonResponse, readJsonBody, sbRpc, timingSafeEqualStr } from '../../_lib/supabase.js';
+import { errorResponse, handleRouteError, jsonResponse, readJsonBody, sbRpc, timingSafeEqualStr } from '../../_lib/supabase.js';
 
 export async function POST(request: Request): Promise<Response> {
   try {
@@ -35,7 +35,6 @@ export async function POST(request: Request): Promise<Response> {
 
     return jsonResponse({ success: true, username: res.username });
   } catch (err) {
-    console.error('POST /api/auth/setup-owner failed:', err);
-    return errorResponse('Owner setup service error.', 500);
+    return handleRouteError('POST /api/auth/setup-owner', err, 'Owner setup service error.', 500);
   }
 }

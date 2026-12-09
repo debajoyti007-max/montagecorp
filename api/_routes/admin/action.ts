@@ -6,6 +6,7 @@ import {
   type ProductItem,
   type SystemConfig
 } from '../../_lib/portalConfig.js';
+import { enforceRateLimit } from '../../_lib/rateLimit.js';
 import { saveRazorpaySettings } from '../../_lib/razorpay.js';
 import { cancelPendingRazorpayTransaction, verifyAndFulfillRazorpayPayment } from '../../_lib/razorpayFulfill.js';
 import {
@@ -14,6 +15,7 @@ import {
 } from '../../_lib/supplier.js';
 import {
   errorResponse,
+  handleRouteError,
   invalidateConfigCache,
   invalidateProductsCache,
   jsonResponse,
@@ -50,8 +52,8 @@ interface DepositReviewDbRow {
 export async function POST(request: Request): Promise<Response> {
   try {
     const actor = await resolveSessionAccount(request);
-    if (!actor || (actor.role !== 'owner' && actor.role !== 'admin')) {
-      return errorResponse('Forbidden: Admin or Owner access required.', 403);
+    if (!actor || actor.role !== 'owner') {
+      return errorResponse('Forbidden: Owner access required.', 403);
     }
 
     const body = await readJsonBody<{
@@ -203,6 +205,15 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     if (body.type === 'sync_supplier') {
+      const syncGate = enforceRateLimit(request, {
+        bucket: 'admin_sync_supplier',
+        keySuffix: actor.username.toLowerCase(),
+        limit: 6,
+        windowMs: 60_000,
+        message: 'Supplier sync cooldown active — please wait a few seconds before syncing again.'
+      });
+      if (syncGate.blockedResponse) return syncGate.blockedResponse;
+
       const result = await syncSupplierCatalogToDb();
       await sbFetch('/rest/v1/montage_activities', {
         method: 'POST',
@@ -222,6 +233,14 @@ export async function POST(request: Request): Promise<Response> {
       if (actor.role !== 'owner') {
         return errorResponse('Only Owners can bulk-recalculate catalog markup pricing.', 403);
       }
+      const markupGate = enforceRateLimit(request, {
+        bucket: 'admin_sync_supplier',
+        keySuffix: actor.username.toLowerCase(),
+        limit: 6,
+        windowMs: 60_000,
+        message: 'Markup recalculation cooldown active — please wait before re-applying.'
+      });
+      if (markupGate.blockedResponse) return markupGate.blockedResponse;
       const markupPercent = Math.max(0, Math.min(500, roundMoney(Number(body.markupPercent) || 0)));
       const result = await syncSupplierCatalogToDb({ forceResetPricing: true, markupPercent });
       await sbFetch('/rest/v1/montage_activities', {
@@ -372,9 +391,8 @@ export async function POST(request: Request): Promise<Response> {
       return jsonResponse({ success: true, system: next });
     }
 
-    return errorResponse('Unsupported admin action.', 400);
+    return errorResponse('Unsupported owner action.', 400);
   } catch (err) {
-    console.error('POST /api/admin/action error:', err);
-    return errorResponse(err instanceof Error ? err.message : 'Admin operation failed.', 500);
+    return handleRouteError('POST /api/admin/action', err, 'Owner operation failed.', 500, true);
   }
 }

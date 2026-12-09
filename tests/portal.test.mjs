@@ -10,6 +10,7 @@ import {
   DEPOSIT_TIERS,
   mapPermissionsFromDb,
   normalizeProductVariants,
+  normalizeRole,
   resolveTierForDeposit,
   sanitizeBuyerPermissions,
   sanitizePermissions,
@@ -20,13 +21,20 @@ import {
   verifyRazorpayWebhookSignature
 } from '../.api-dist/_lib/razorpay.js';
 import {
+  enforceRateLimit,
+  getClientIpFingerprint,
+  guardDuplicateBurst,
+  resetRateLimitsForTests,
+  resolveRateLimitKey
+} from '../.api-dist/_lib/rateLimit.js';
+import {
   formatLicenseKey,
   hashToken,
   isInDownline,
   mintLicenseKeys,
   timingSafeEqualStr
 } from '../.api-dist/_lib/supabase.js';
-import { fetchSupplierCatalog } from '../.api-dist/_lib/supplier.js';
+import { fetchSupplierBalance, fetchSupplierCatalog } from '../.api-dist/_lib/supplier.js';
 import { GET as routerGet, POST as routerPost } from '../.api-dist/router.js';
 import { POST as v1GeneratePost } from '../.api-dist/v1/generate_key.js';
 import { POST as v1VerifyPost } from '../.api-dist/v1/verify_key.js';
@@ -63,6 +71,66 @@ test('permissions mapping enforces full owner access and preserves seller toggle
   const mappedOwner = mapPermissionsFromDb({ generateKeys: false }, 'owner');
   assert.equal(mappedOwner.generateKeys, true);
   assert.equal(mappedOwner.apiAccess, true);
+
+  assert.equal(normalizeRole('owner'), 'owner');
+  assert.equal(normalizeRole('reseller'), 'reseller');
+  assert.equal(normalizeRole('admin'), 'reseller');
+  assert.equal(normalizeRole('buyer'), 'buyer');
+  assert.equal(mapPermissionsFromDb({}, 'admin').generateKeys, true);
+  assert.equal(mapPermissionsFromDb({ transactions: true, apiAccess: true }, 'buyer').transactions, false);
+});
+
+test('fetchSupplierBalance parses live balance and handles 403 disabled permission gracefully', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevUrl = process.env.SUPABASE_URL;
+  const prevKey = process.env.SUPABASE_SECRET_KEY;
+  const prevSupUrl = process.env.SUPPLIER_API_URL;
+  const prevSupTok = process.env.SUPPLIER_API_TOKEN;
+
+  process.env.SUPABASE_URL = 'https://mock-sb.supabase.co';
+  process.env.SUPABASE_SECRET_KEY = 'mock-secret-key-value';
+  process.env.SUPPLIER_API_URL = 'https://sellerdashboard.store/api/v1';
+  process.env.SUPPLIER_API_TOKEN = 'VSD_mock_balance_tok';
+
+  let mode = 'ok';
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/rest/v1/montage_config')) {
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+    if (u.endsWith('/balance.php')) {
+      if (mode === 'ok') {
+        return new Response(JSON.stringify({ ok: true, balance: '42.75', currency: 'USD' }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          status: 'error',
+          error: { code: 'forbidden', message: 'Balance check permission disabled for this API key' }
+        }),
+        { status: 403 }
+      );
+    }
+    return new Response(JSON.stringify([]), { status: 200 });
+  };
+
+  try {
+    const live = await fetchSupplierBalance(true);
+    assert.equal(live.available, true);
+    assert.equal(live.balanceUsd, 42.75);
+    assert.equal(live.currency, 'USD');
+
+    mode = 'forbidden';
+    const blocked = await fetchSupplierBalance(true);
+    assert.equal(blocked.available, false);
+    assert.match(blocked.error || '', /Balance check permission disabled/i);
+  } finally {
+    globalThis.fetch = prevFetch;
+    restoreEnv('SUPABASE_URL', prevUrl);
+    restoreEnv('SUPABASE_SECRET_KEY', prevKey);
+    restoreEnv('SUPPLIER_API_URL', prevSupUrl);
+    restoreEnv('SUPPLIER_API_TOKEN', prevSupTok);
+  }
 });
 
 test('sanitizePrefix blocks reserved owner/master tokens and formats secure keys', () => {
@@ -811,6 +879,20 @@ test('Reseller sub-seller creation clamps escalated permissions, discount, and p
     );
     assert.equal(adminAttempt.status, 403);
 
+    const invalidRoleAttempt = await routerPost(
+      new Request('https://montage.test/api/router?route=accounts/manage', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer mc_sess_test' },
+        body: JSON.stringify({
+          type: 'create',
+          username: 'typo_role_user',
+          password: 'password123',
+          role: 'staff_typo'
+        })
+      })
+    );
+    assert.equal(invalidRoleAttempt.status, 400);
+
     const subAttempt = await routerPost(
       new Request('https://montage.test/api/router?route=accounts/manage', {
         method: 'POST',
@@ -837,6 +919,116 @@ test('Reseller sub-seller creation clamps escalated permissions, discount, and p
     assert.equal(createRpcBody.p_permissions.apiAccess, false);
     assert.equal(createRpcBody.p_discount_percent, 10);
     assert.deepEqual(createRpcBody.p_allowed_products, ['sup-100001-alpha']);
+  } finally {
+    globalThis.fetch = prevFetch;
+    restoreEnv('SUPABASE_URL', prevUrl);
+    restoreEnv('SUPABASE_SECRET_KEY', prevKey);
+  }
+});
+
+test('Owner buyer account creation rolls back created row if follow-up role PATCH fails', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevUrl = process.env.SUPABASE_URL;
+  const prevKey = process.env.SUPABASE_SECRET_KEY;
+
+  process.env.SUPABASE_URL = 'https://mock-sb.supabase.co';
+  process.env.SUPABASE_SECRET_KEY = 'mock-secret-key-value';
+
+  let deletedFilter = '';
+  let failPatch = true;
+  let lastPatchBody = null;
+  let lastRpcBody = null;
+
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    const method = (init?.method || 'GET').toUpperCase();
+    const body = init?.body ? JSON.parse(String(init.body)) : null;
+
+    if (url.includes('/rest/v1/montage_sessions')) {
+      return new Response(
+        JSON.stringify([{ account_id: 'owner-uuid-1', expires_at: new Date(Date.now() + 3600000).toISOString() }]),
+        { status: 200 }
+      );
+    }
+
+    if (url.includes('/rest/v1/montage_accounts') && method === 'GET') {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 'owner-uuid-1',
+            username: 'mc_owner',
+            email: 'owner@example.com',
+            role: 'owner',
+            balance_usd: 0,
+            uplink: 'system',
+            status: 'ACTIVE',
+            permissions: {}
+          }
+        ]),
+        { status: 200 }
+      );
+    }
+
+    if (url.includes('/rest/v1/rpc/rpc_montage_create_account')) {
+      lastRpcBody = body;
+      return new Response(JSON.stringify({ success: true, id: 'new-buyer-uuid', username: body.p_username }), {
+        status: 200
+      });
+    }
+
+    if (url.includes('/rest/v1/montage_accounts?id=eq.new-buyer-uuid') && method === 'PATCH') {
+      lastPatchBody = body;
+      if (failPatch) {
+        return new Response(JSON.stringify({ message: 'Simulated PATCH failure' }), { status: 500 });
+      }
+      return new Response(null, { status: 204 });
+    }
+
+    if (url.includes('/rest/v1/montage_accounts?id=eq.new-buyer-uuid') && method === 'DELETE') {
+      deletedFilter = url;
+      return new Response(null, { status: 204 });
+    }
+
+    throw new Error(`Unexpected fetch ${method} ${url}`);
+  };
+
+  try {
+    const failedRes = await routerPost(
+      new Request('https://montage.test/api/router?route=accounts/manage', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer mc_sess_owner' },
+        body: JSON.stringify({
+          type: 'create',
+          username: 'new_buyer_1',
+          email: 'buyer1@example.com',
+          password: 'password123',
+          role: 'buyer',
+          discountPercent: 50,
+          allowedProducts: ['prod-1']
+        })
+      })
+    );
+    assert.equal(failedRes.status, 500);
+    assert.ok(deletedFilter.includes('id=eq.new-buyer-uuid'));
+    assert.equal(lastRpcBody.p_discount_percent, 0);
+    assert.deepEqual(lastRpcBody.p_allowed_products, []);
+
+    failPatch = false;
+    const okRes = await routerPost(
+      new Request('https://montage.test/api/router?route=accounts/manage', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer mc_sess_owner' },
+        body: JSON.stringify({
+          type: 'create',
+          username: 'new_buyer_2',
+          email: 'buyer2@example.com',
+          password: 'password123',
+          role: 'buyer'
+        })
+      })
+    );
+    assert.equal(okRes.status, 200);
+    assert.equal(lastPatchBody.role, 'buyer');
   } finally {
     globalThis.fetch = prevFetch;
     restoreEnv('SUPABASE_URL', prevUrl);
@@ -1786,5 +1978,641 @@ test('Admin review_deposit/review_order block unpaid Razorpay bypass, loadSystem
     restoreEnv('RAZORPAY_ENABLED', prevRzpEn);
     restoreEnv('RAZORPAY_KEY_ID', prevRzpId);
     restoreEnv('RAZORPAY_KEY_SECRET', prevRzpSec);
+  }
+});
+
+test('Server rate limiter, IP fingerprinting, 429 headers, duplicate burst guard, and 413 payload caps work cleanly', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevUrl = process.env.SUPABASE_URL;
+  const prevKey = process.env.SUPABASE_SECRET_KEY;
+
+  process.env.SUPABASE_URL = 'https://mock-sb.supabase.co';
+  process.env.SUPABASE_SECRET_KEY = 'mock-secret-key-value';
+  resetRateLimitsForTests();
+
+  const idemStore = new Map();
+  const mintIdemStore = new Map();
+  let buyerOrderMintCount = 0;
+  let mintFinalizeCount = 0;
+  let productFetchCount = 0;
+
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    const method = (init?.method || 'GET').toUpperCase();
+    const body = init?.body ? JSON.parse(String(init.body)) : null;
+    if (url.includes('/rest/v1/rpc/rpc_montage_login')) {
+      return new Response(JSON.stringify({ success: false, error: 'Invalid credentials.' }), { status: 200 });
+    }
+    if (url.includes('/rest/v1/rpc/rpc_montage_verify_license')) {
+      return new Response(JSON.stringify({ success: false, code: 404, error: 'Invalid license key.' }), { status: 200 });
+    }
+    if (url.includes('/rest/v1/rpc/rpc_montage_buyer_self_reset')) {
+      return new Response(JSON.stringify({ success: false, code: 404, error: 'License key not found.' }), { status: 200 });
+    }
+    if (url.includes('/rest/v1/montage_sessions')) {
+      return new Response(
+        JSON.stringify([{ account_id: 'owner-uuid-1', expires_at: new Date(Date.now() + 3600000).toISOString() }]),
+        { status: 200 }
+      );
+    }
+    if (url.includes('/rest/v1/montage_accounts')) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 'owner-uuid-1',
+            username: 'mc_owner',
+            email: 'owner@example.com',
+            role: 'owner',
+            balance_usd: 100,
+            uplink: 'system',
+            status: 'ACTIVE',
+            permissions: {}
+          }
+        ]),
+        { status: 200 }
+      );
+    }
+    if (url.includes('/rest/v1/montage_products')) {
+      productFetchCount += 1;
+      return new Response(
+        JSON.stringify([
+          {
+            id: 'p1',
+            name: 'Test Product',
+            platform: 'Android',
+            version: '1.0',
+            download_url: '',
+            status: 'ACTIVE',
+            variants: [{ id: 'v1', slot: '1 Day', days: 1, priceUsd: 1, stock: 10 }]
+          }
+        ]),
+        { status: 200 }
+      );
+    }
+    if (url.includes('/rest/v1/rpc/rpc_montage_reserve_mint')) {
+      buyerOrderMintCount += 1;
+      const fullIdemKey = body?.p_idem_key ? `${body.p_actor_username || ''}:${body.p_idem_key}` : '';
+      if (fullIdemKey && mintIdemStore.has(fullIdemKey)) {
+        return new Response(JSON.stringify({ success: true, idempotent: true, ...mintIdemStore.get(fullIdemKey) }), {
+          status: 200
+        });
+      }
+      return new Response(JSON.stringify({ success: true, orderRef: 'ORD-BURST-1', totalCostUsd: 1, supplierCostUsd: 1 }), { status: 200 });
+    }
+    if (url.includes('/rest/v1/montage_idempotency')) {
+      const match = /idem_key=eq\.([^&]+)/.exec(url);
+      const urlKey = match ? decodeURIComponent(match[1]) : '';
+      if (method === 'POST' && body?.idem_key) {
+        if (!url.includes('on_conflict=') && idemStore.has(body.idem_key)) {
+          return new Response(JSON.stringify({ code: '23505', message: 'duplicate key value violates unique constraint' }), {
+            status: 409
+          });
+        }
+        idemStore.set(body.idem_key, { ...body, created_at: new Date().toISOString() });
+        return new Response(null, { status: 204 });
+      }
+      if (method === 'PATCH' && urlKey) {
+        const existing = idemStore.get(urlKey) ?? { idem_key: urlKey };
+        idemStore.set(urlKey, { ...existing, ...body });
+        return new Response(null, { status: 204 });
+      }
+      if (method === 'DELETE' && urlKey) {
+        idemStore.delete(urlKey);
+        return new Response(null, { status: 204 });
+      }
+      const row = idemStore.get(urlKey);
+      return new Response(JSON.stringify(row ? [row] : []), { status: 200 });
+    }
+    if (url.includes('/rest/v1/montage_buyer_orders')) {
+      return new Response(null, { status: 204 });
+    }
+    if (url.includes('/rest/v1/rpc/rpc_montage_finalize_mint')) {
+      mintFinalizeCount += 1;
+      const resultPayload = {
+        success: true,
+        keys: ['MONTAGE-TEST-0001-0001'],
+        totalCostUsd: 1,
+        remainingBalanceUsd: 99,
+        product: 'Test Product',
+        plan: '1 Day'
+      };
+      if (body?.p_idem_key) {
+        mintIdemStore.set(`${body.p_actor_username || ''}:${body.p_idem_key}`, resultPayload);
+      }
+      return new Response(JSON.stringify(resultPayload), { status: 200 });
+    }
+    if (url.includes('/rest/v1/montage_config')) {
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+    if (url.includes('/rest/v1/montage_licenses')) {
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+    throw new Error(`Unexpected fetch ${url}`);
+  };
+
+  try {
+    // 1. Privacy-safe IP hashing
+    const reqIpA = new Request('https://montage.test/api/router', {
+      headers: { 'x-vercel-forwarded-for': '203.0.113.42, 10.0.0.1' }
+    });
+    const fpA = getClientIpFingerprint(reqIpA);
+    assert.ok(fpA.startsWith('ip_'));
+    assert.equal(fpA.includes('203.0.113.42'), false);
+    assert.equal(getClientIpFingerprint(reqIpA), fpA);
+
+    // 2. Direct enforceRateLimit returns 429 + Retry-After + X-RateLimit headers
+    for (let i = 0; i < 3; i++) {
+      const ok = enforceRateLimit(reqIpA, { bucket: 'unit_test_bucket', limit: 3, windowMs: 60_000 });
+      assert.equal(ok.blockedResponse, null);
+    }
+    const blocked = enforceRateLimit(reqIpA, { bucket: 'unit_test_bucket', limit: 3, windowMs: 60_000 });
+    assert.ok(blocked.blockedResponse);
+    assert.equal(blocked.blockedResponse.status, 429);
+    assert.ok(Number(blocked.blockedResponse.headers.get('retry-after')) >= 1);
+    assert.equal(blocked.blockedResponse.headers.get('x-ratelimit-remaining'), '0');
+
+    // 3. Duplicate burst cooldown blocks repeated non-idempotent payload
+    const firstBurst = guardDuplicateBurst('keys_gen:seller1:prod1', 1500);
+    const secondBurst = guardDuplicateBurst('keys_gen:seller1:prod1', 1500);
+    assert.equal(firstBurst.allowed, true);
+    assert.equal(secondBurst.allowed, false);
+
+    // 3b. Limiter key suffixes are hashed/bounded against oversized client input
+    const hugeKey = resolveRateLimitKey(reqIpA, {
+      scope: 'ip+key',
+      keySuffix: 'A'.repeat(4096)
+    });
+    assert.ok(hugeKey.length < 70);
+    assert.equal(hugeKey.includes('AAAA'), false);
+
+    // 4. Triple-gate login protection: IP+username (>6), global username across IPs (>90), per-IP spray (>30)
+    for (let i = 0; i < 6; i++) {
+      const res = await routerPost(
+        new Request('https://montage.test/api/router?route=auth/login', {
+          method: 'POST',
+          headers: { 'x-forwarded-for': '198.51.100.10' },
+          body: JSON.stringify({ username: 'single_ip_victim', password: 'wrong' })
+        })
+      );
+      assert.equal(res.status, 401);
+    }
+    const ipUserLocked = await routerPost(
+      new Request('https://montage.test/api/router?route=auth/login', {
+        method: 'POST',
+        headers: { 'x-forwarded-for': '198.51.100.10' },
+        body: JSON.stringify({ username: 'single_ip_victim', password: 'wrong' })
+      })
+    );
+    assert.equal(ipUserLocked.status, 429);
+
+    // Single IP cannot lock out another client's legitimate access to single_ip_victim
+    const otherIpRetry = await routerPost(
+      new Request('https://montage.test/api/router?route=auth/login', {
+        method: 'POST',
+        headers: { 'x-forwarded-for': '198.51.103.50' },
+        body: JSON.stringify({ username: 'single_ip_victim', password: 'wrong' })
+      })
+    );
+    assert.equal(otherIpRetry.status, 401);
+
+    for (let i = 0; i < 90; i++) {
+      const res = await routerPost(
+        new Request('https://montage.test/api/router?route=auth/login', {
+          method: 'POST',
+          headers: { 'x-forwarded-for': `198.51.100.${i + 20}` },
+          body: JSON.stringify({ username: 'victim_owner', password: 'wrong' })
+        })
+      );
+      assert.equal(res.status, 401);
+    }
+    const loginLocked = await routerPost(
+      new Request('https://montage.test/api/router?route=auth/login', {
+        method: 'POST',
+        headers: { 'x-forwarded-for': '198.51.100.200' },
+        body: JSON.stringify({ username: 'victim_owner', password: 'wrong' })
+      })
+    );
+    assert.equal(loginLocked.status, 429);
+
+    for (let i = 0; i < 30; i++) {
+      const sprayRes = await routerPost(
+        new Request('https://montage.test/api/router?route=auth/login', {
+          method: 'POST',
+          headers: { 'x-vercel-forwarded-for': '198.51.102.5' },
+          body: JSON.stringify({ username: `stuff_user_${i}`, password: 'wrong' })
+        })
+      );
+      assert.equal(sprayRes.status, 401);
+    }
+    const ipSprayLocked = await routerPost(
+      new Request('https://montage.test/api/router?route=auth/login', {
+        method: 'POST',
+        headers: { 'x-vercel-forwarded-for': '198.51.102.5' },
+        body: JSON.stringify({ username: 'stuff_user_30', password: 'wrong' })
+      })
+    );
+    assert.equal(ipSprayLocked.status, 429);
+
+    // 4b. Concurrent login attempts reserve slots atomically (93 parallel failures -> 90 get 401, 3 get 429)
+    const parallelLogins = await Promise.all(
+      Array.from({ length: 93 }, (_, idx) =>
+        routerPost(
+          new Request('https://montage.test/api/router?route=auth/login', {
+            method: 'POST',
+            headers: { 'x-forwarded-for': `198.51.101.${idx + 1}` },
+            body: JSON.stringify({ username: 'concurrent_victim', password: 'wrong' })
+          })
+        )
+      )
+    );
+    const statuses401 = parallelLogins.filter((r) => r.status === 401).length;
+    const statuses429 = parallelLogins.filter((r) => r.status === 429).length;
+    assert.equal(statuses401, 90);
+    assert.equal(statuses429, 3);
+
+    // 4c. Storefront WALLET order with idempotencyKey replays exact order without double-minting
+    const countBeforeBuyerOrd = buyerOrderMintCount;
+    const ordReqPayload = JSON.stringify({
+      action: 'order',
+      productId: 'p1',
+      planSlot: '1 Day',
+      buyerEmail: 'buyer@example.com',
+      method: 'WALLET',
+      idempotencyKey: 'ord_retry_same_intent'
+    });
+    const ordFirst = await routerPost(
+      new Request('https://montage.test/api/router?route=buyer/public', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer mc_sess_owner', 'x-vercel-forwarded-for': '203.0.113.71' },
+        body: ordReqPayload
+      })
+    );
+    const ordRetry = await routerPost(
+      new Request('https://montage.test/api/router?route=buyer/public', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer mc_sess_owner', 'x-vercel-forwarded-for': '203.0.113.71' },
+        body: ordReqPayload
+      })
+    );
+    assert.equal(ordFirst.status, 200);
+    assert.equal(ordRetry.status, 200);
+    const ordFirstBody = await ordFirst.json();
+    const ordRetryBody = await ordRetry.json();
+    assert.equal(ordRetryBody.idempotent, true);
+    assert.equal(ordRetryBody.order.id, ordFirstBody.order.id);
+    assert.equal(buyerOrderMintCount - countBeforeBuyerOrd, 1);
+
+    // 5. Buyer public key verification action rate limit (20/min per IP -> 21st is 429)
+    for (let i = 0; i < 20; i++) {
+      const vr = await routerPost(
+        new Request('https://montage.test/api/router?route=buyer/public', {
+          method: 'POST',
+          headers: { 'x-vercel-forwarded-for': '203.0.113.77' },
+          body: JSON.stringify({ action: 'verify', licenseKey: `TEST-KEY-${i}` })
+        })
+      );
+      assert.equal(vr.status, 404);
+    }
+    const vrBlocked = await routerPost(
+      new Request('https://montage.test/api/router?route=buyer/public', {
+        method: 'POST',
+        headers: { 'x-vercel-forwarded-for': '203.0.113.77' },
+        body: JSON.stringify({ action: 'verify', licenseKey: 'TEST-KEY-20' })
+      })
+    );
+    assert.equal(vrBlocked.status, 429);
+
+    // 6. Oversized payload returns 413 Payload Too Large
+    const hugeRes = await routerPost(
+      new Request('https://montage.test/api/router?route=buyer/public', {
+        method: 'POST',
+        headers: { 'x-vercel-forwarded-for': '203.0.113.88' },
+        body: JSON.stringify({ action: 'verify', licenseKey: 'A'.repeat(140 * 1024) })
+      })
+    );
+    assert.equal(hugeRes.status, 413);
+
+    // 7. keys/generate clears burst on failed request and blocks rapid identical repeat after success (and distinguishes devicesMax)
+    const badMint = await routerPost(
+      new Request('https://montage.test/api/router?route=keys/generate', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer mc_sess_owner',
+          'x-vercel-forwarded-for': '203.0.113.90'
+        },
+        body: JSON.stringify({ productId: 'missing-prod', planSlot: '1 Day', quantity: 1 })
+      })
+    );
+    assert.equal(badMint.status, 400);
+    // Retry immediately after failure is NOT blocked by duplicate guard
+    const retryBadMint = await routerPost(
+      new Request('https://montage.test/api/router?route=keys/generate', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer mc_sess_owner',
+          'x-vercel-forwarded-for': '203.0.113.90'
+        },
+        body: JSON.stringify({ productId: 'missing-prod', planSlot: '1 Day', quantity: 1 })
+      })
+    );
+    assert.equal(retryBadMint.status, 400);
+
+    const okMint = await routerPost(
+      new Request('https://montage.test/api/router?route=keys/generate', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer mc_sess_owner',
+          'x-vercel-forwarded-for': '203.0.113.90'
+        },
+        body: JSON.stringify({ productId: 'p1', planSlot: '1 Day', quantity: 1, devicesMax: 1 })
+      })
+    );
+    assert.equal(okMint.status, 200);
+    const dupMintBlocked = await routerPost(
+      new Request('https://montage.test/api/router?route=keys/generate', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer mc_sess_owner',
+          'x-vercel-forwarded-for': '203.0.113.90'
+        },
+        body: JSON.stringify({ productId: 'p1', planSlot: '1 Day', quantity: 1, devicesMax: 1 })
+      })
+    );
+    assert.equal(dupMintBlocked.status, 429);
+    const diffDevicesMint = await routerPost(
+      new Request('https://montage.test/api/router?route=keys/generate', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer mc_sess_owner',
+          'x-vercel-forwarded-for': '203.0.113.90'
+        },
+        body: JSON.stringify({ productId: 'p1', planSlot: '1 Day', quantity: 1, devicesMax: 2 })
+      })
+    );
+    assert.equal(diffDevicesMint.status, 200);
+
+    // 7b. keys/generate with explicit idempotencyKey replays result without double-finalizing
+    const finalizeBefore7b = mintFinalizeCount;
+    const idemMintPayload = JSON.stringify({
+      productId: 'p1',
+      planSlot: '1 Day',
+      quantity: 1,
+      devicesMax: 1,
+      idempotencyKey: 'key_gen_idem_retry_1'
+    });
+    const idemMint1 = await routerPost(
+      new Request('https://montage.test/api/router?route=keys/generate', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer mc_sess_owner',
+          'x-vercel-forwarded-for': '203.0.113.91'
+        },
+        body: idemMintPayload
+      })
+    );
+    const idemMint2 = await routerPost(
+      new Request('https://montage.test/api/router?route=keys/generate', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer mc_sess_owner',
+          'x-vercel-forwarded-for': '203.0.113.91'
+        },
+        body: idemMintPayload
+      })
+    );
+    assert.equal(idemMint1.status, 200);
+    assert.equal(idemMint2.status, 200);
+    const idemMint1Body = await idemMint1.json();
+    const idemMint2Body = await idemMint2.json();
+    assert.deepEqual(idemMint2Body.keys, idemMint1Body.keys);
+    assert.equal(idemMint2Body.idempotent, true);
+    assert.equal(mintFinalizeCount - finalizeBefore7b, 1);
+
+    // 8. portal/state?fresh=1 allows 10 live cache bypasses then degrades smoothly to 200 cached reads
+    const prevNodeEnv8 = process.env.NODE_ENV;
+    process.env.SUPABASE_URL = 'https://cache-verify.supabase.co';
+    process.env.NODE_ENV = 'production';
+    try {
+      const warmSt = await routerGet(
+        new Request('https://montage.test/api/router?route=portal/state', {
+          headers: { 'x-vercel-forwarded-for': '203.0.113.95' }
+        })
+      );
+      assert.equal(warmSt.status, 200);
+
+      const prodBeforeFresh = productFetchCount;
+      for (let i = 0; i < 10; i++) {
+        const stOk = await routerGet(
+          new Request('https://montage.test/api/router?route=portal/state&fresh=1', {
+            headers: { 'x-vercel-forwarded-for': '203.0.113.95' }
+          })
+        );
+        assert.equal(stOk.status, 200);
+      }
+      assert.equal(productFetchCount - prodBeforeFresh, 10);
+
+      const prodBeforeDowngrade = productFetchCount;
+      const stDowngraded = await routerGet(
+        new Request('https://montage.test/api/router?route=portal/state&fresh=1', {
+          headers: { 'x-vercel-forwarded-for': '203.0.113.95' }
+        })
+      );
+      assert.equal(stDowngraded.status, 200);
+      assert.equal(productFetchCount, prodBeforeDowngrade);
+    } finally {
+      process.env.SUPABASE_URL = 'https://mock-sb.supabase.co';
+      restoreEnv('NODE_ENV', prevNodeEnv8);
+    }
+
+    // 9. Direct Vercel route /api/v1/verify_key enforces per-key throttle
+    for (let i = 0; i < 25; i++) {
+      await v1VerifyPost(
+        new Request('https://montage.test/api/v1/verify_key', {
+          method: 'POST',
+          headers: { 'x-vercel-forwarded-for': '203.0.113.96' },
+          body: JSON.stringify({ key: 'RATE-LIMIT-KEY', hwid: 'HWID-1' })
+        })
+      );
+    }
+    const v1Blocked = await v1VerifyPost(
+      new Request('https://montage.test/api/v1/verify_key', {
+        method: 'POST',
+        headers: { 'x-vercel-forwarded-for': '203.0.113.96' },
+        body: JSON.stringify({ key: 'RATE-LIMIT-KEY', hwid: 'HWID-1' })
+      })
+    );
+    assert.equal(v1Blocked.status, 429);
+
+    // 10. buyer/public reset_hwid uses ip+key scope so one IP cannot block another IP's reset
+    for (let i = 0; i < 6; i++) {
+      const rReset = await routerPost(
+        new Request('https://montage.test/api/router?route=buyer/public', {
+          method: 'POST',
+          headers: { 'x-vercel-forwarded-for': '203.0.113.80' },
+          body: JSON.stringify({ action: 'reset_hwid', licenseKey: 'RESET-TEST-1' })
+        })
+      );
+      assert.equal(rReset.status, 404);
+    }
+    const rResetLocked = await routerPost(
+      new Request('https://montage.test/api/router?route=buyer/public', {
+        method: 'POST',
+        headers: { 'x-vercel-forwarded-for': '203.0.113.80' },
+        body: JSON.stringify({ action: 'reset_hwid', licenseKey: 'RESET-TEST-1' })
+      })
+    );
+    assert.equal(rResetLocked.status, 429);
+
+    const rResetOtherIp = await routerPost(
+      new Request('https://montage.test/api/router?route=buyer/public', {
+        method: 'POST',
+        headers: { 'x-vercel-forwarded-for': '203.0.113.81' },
+        body: JSON.stringify({ action: 'reset_hwid', licenseKey: 'RESET-TEST-1' })
+      })
+    );
+    assert.equal(rResetOtherIp.status, 404);
+  } finally {
+    resetRateLimitsForTests();
+    globalThis.fetch = prevFetch;
+    restoreEnv('SUPABASE_URL', prevUrl);
+    restoreEnv('SUPABASE_SECRET_KEY', prevKey);
+  }
+});
+
+test('Reseller downline ban moderation enforces strict downline isolation and keeps balance Owner-only', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevUrl = process.env.SUPABASE_URL;
+  const prevKey = process.env.SUPABASE_SECRET_KEY;
+
+  process.env.SUPABASE_URL = 'https://mock-sb.supabase.co';
+  process.env.SUPABASE_SECRET_KEY = 'mock-secret-key-value';
+  resetRateLimitsForTests();
+
+  const patchedStatuses = [];
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    const method = (init?.method || 'GET').toUpperCase();
+    const body = init?.body ? JSON.parse(String(init.body)) : null;
+    if (url.includes('/rest/v1/montage_sessions') && method === 'GET') {
+      return new Response(
+        JSON.stringify([{ account_id: 'reseller-1', expires_at: new Date(Date.now() + 3600000).toISOString() }]),
+        { status: 200 }
+      );
+    }
+    if (url.includes('/rest/v1/montage_sessions') && method === 'DELETE') {
+      return new Response(null, { status: 204 });
+    }
+    if (url.includes('/rest/v1/montage_accounts') && method === 'GET') {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 'reseller-1',
+            username: 'seller_parent',
+            email: 'p@example.com',
+            role: 'reseller',
+            balance_usd: 50,
+            uplink: 'mc_owner',
+            status: 'ACTIVE',
+            permissions: { subResellers: true }
+          },
+          {
+            id: 'reseller-child',
+            username: 'seller_child',
+            email: 'c@example.com',
+            role: 'reseller',
+            balance_usd: 5,
+            uplink: 'seller_parent',
+            status: 'ACTIVE',
+            permissions: {}
+          },
+          {
+            id: 'reseller-other',
+            username: 'other_seller',
+            email: 'o@example.com',
+            role: 'reseller',
+            balance_usd: 5,
+            uplink: 'mc_owner',
+            status: 'ACTIVE',
+            permissions: {}
+          },
+          {
+            id: 'owner-1',
+            username: 'mc_owner',
+            email: 'owner@example.com',
+            role: 'owner',
+            balance_usd: 0,
+            uplink: 'system',
+            status: 'ACTIVE',
+            permissions: {}
+          }
+        ]),
+        { status: 200 }
+      );
+    }
+    if (url.includes('/rest/v1/montage_accounts') && method === 'PATCH') {
+      patchedStatuses.push({ url, status: body?.status });
+      return new Response(null, { status: 204 });
+    }
+    if (url.includes('/rest/v1/montage_activities')) {
+      return new Response(null, { status: 204 });
+    }
+    throw new Error(`Unexpected fetch ${url}`);
+  };
+
+  try {
+    const downlineBan = await routerPost(
+      new Request('https://montage.test/api/router?route=accounts/manage', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer mc_sess_parent',
+          'x-vercel-forwarded-for': '203.0.113.210'
+        },
+        body: JSON.stringify({ type: 'ban', targetUsername: 'seller_child', action: 'BAN' })
+      })
+    );
+    assert.equal(downlineBan.status, 200);
+    assert.equal(patchedStatuses.length, 1);
+    assert.equal(patchedStatuses[0].status, 'BANNED');
+
+    const crossBranchBan = await routerPost(
+      new Request('https://montage.test/api/router?route=accounts/manage', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer mc_sess_parent',
+          'x-vercel-forwarded-for': '203.0.113.210'
+        },
+        body: JSON.stringify({ type: 'ban', targetUsername: 'other_seller', action: 'BAN' })
+      })
+    );
+    assert.equal(crossBranchBan.status, 403);
+
+    const ownerBan = await routerPost(
+      new Request('https://montage.test/api/router?route=accounts/manage', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer mc_sess_parent',
+          'x-vercel-forwarded-for': '203.0.113.210'
+        },
+        body: JSON.stringify({ type: 'ban', targetUsername: 'mc_owner', action: 'BAN' })
+      })
+    );
+    assert.equal(ownerBan.status, 403);
+
+    const resellerBalAttempt = await routerPost(
+      new Request('https://montage.test/api/router?route=accounts/manage', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer mc_sess_parent',
+          'x-vercel-forwarded-for': '203.0.113.210'
+        },
+        body: JSON.stringify({ type: 'balance', targetUsername: 'seller_child', amountUsd: 5, mode: 'add' })
+      })
+    );
+    assert.equal(resellerBalAttempt.status, 403);
+  } finally {
+    resetRateLimitsForTests();
+    globalThis.fetch = prevFetch;
+    restoreEnv('SUPABASE_URL', prevUrl);
+    restoreEnv('SUPABASE_SECRET_KEY', prevKey);
   }
 });

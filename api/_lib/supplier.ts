@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   normalizePlatform,
   normalizeProductVariants,
@@ -5,8 +6,10 @@ import {
   roundMoney,
   type ProductItem,
   type ProductVariant,
+  type SupplierBalanceSnapshot,
   type SupplierConfigPublic
 } from './portalConfig.js';
+import { cachedFetch } from './cache.js';
 import {
   decryptApiToken,
   encryptApiToken,
@@ -196,6 +199,11 @@ export async function fetchSupplierCatalog(override?: {
     .filter((item) => item.product_id > 0 && item.name.length > 0);
 }
 
+let activeCatalogSync: {
+  configKey: string;
+  promise: Promise<{ syncedCount: number; variantCount: number; lastSyncedAt: string }>;
+} | null = null;
+
 export async function syncSupplierCatalogToDb(options?: {
   forceResetPricing?: boolean;
   markupPercent?: number;
@@ -204,12 +212,53 @@ export async function syncSupplierCatalogToDb(options?: {
   variantCount: number;
   lastSyncedAt: string;
 }> {
-  const [supplierItems, existingRows, settings] = await Promise.all([
-    fetchSupplierCatalog(),
+  const settings = await loadSupplierSettings(true);
+  const credSig = createHash('sha256')
+    .update(`${settings.apiUrl}|${settings.token}|${settings.publicConfig.defaultMarkupPercent}`)
+    .digest('hex')
+    .slice(0, 12);
+  const configKey = `${credSig}:${Boolean(options?.forceResetPricing)}:${options?.markupPercent ?? 'default'}`;
+
+  if (activeCatalogSync) {
+    if (activeCatalogSync.configKey === configKey) {
+      return activeCatalogSync.promise;
+    }
+    // Different supplier config saved while older sync is running: wait before starting fresh sync.
+    await activeCatalogSync.promise.catch(() => {});
+    return syncSupplierCatalogToDb(options);
+  }
+
+  const syncEntry: {
+    configKey: string;
+    promise: Promise<{ syncedCount: number; variantCount: number; lastSyncedAt: string }>;
+  } = {
+    configKey,
+    promise: performSyncSupplierCatalogToDb(settings, options).finally(() => {
+      if (activeCatalogSync === syncEntry) {
+        activeCatalogSync = null;
+      }
+    })
+  };
+  activeCatalogSync = syncEntry;
+  return syncEntry.promise;
+}
+
+async function performSyncSupplierCatalogToDb(
+  settings: Awaited<ReturnType<typeof loadSupplierSettings>>,
+  options?: {
+    forceResetPricing?: boolean;
+    markupPercent?: number;
+  }
+): Promise<{
+  syncedCount: number;
+  variantCount: number;
+  lastSyncedAt: string;
+}> {
+  const [supplierItems, existingRows] = await Promise.all([
+    fetchSupplierCatalog({ apiUrl: settings.apiUrl, token: settings.token }),
     sbFetch<ExistingProductDbRow[]>(
       '/rest/v1/montage_products?select=id,name,platform,version,download_url,status,variants,sort_order,supplier_product_id,source'
-    ),
-    loadSupplierSettings()
+    )
   ]);
 
   if (supplierItems.length === 0) {
@@ -428,6 +477,100 @@ export async function callSupplierGenerateKey(params: {
   }
 
   return { keys, raw: data };
+}
+
+function extractNumericBalance(obj: Record<string, unknown> | null | undefined): number | null {
+  if (!obj || typeof obj !== 'object') return null;
+  const candidates = [
+    obj.balance,
+    obj.balance_usd,
+    obj.wallet,
+    obj.credits,
+    obj.credit,
+    obj.amount
+  ];
+  for (const raw of candidates) {
+    const num = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() ? Number(raw) : NaN;
+    if (Number.isFinite(num)) return roundMoney(num);
+  }
+  return null;
+}
+
+export async function fetchSupplierBalance(bypassCache = false): Promise<SupplierBalanceSnapshot> {
+  const settings = await loadSupplierSettings(bypassCache);
+  const token = settings.token.trim();
+
+  if (!token) {
+    return {
+      available: false,
+      error: 'Upstream supplier API token is not configured.',
+      syncedAt: new Date().toISOString()
+    };
+  }
+
+  const credDigest = createHash('sha256').update(`${settings.apiUrl}|${token}`).digest('hex').slice(0, 16);
+
+  return cachedFetch<SupplierBalanceSnapshot>(
+    `supplier_balance:${credDigest}`,
+    20_000,
+    async () => {
+      try {
+        const safeApiUrl = sanitizeSupplierUrl(settings.apiUrl);
+        const res = await fetch(`${safeApiUrl}/balance.php`, {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'X-API-Token': token,
+            Accept: 'application/json',
+            'User-Agent': 'montage-corporation-server/2.0'
+          },
+          signal: AbortSignal.timeout(5000)
+        });
+        const syncedAt = new Date().toISOString();
+        const text = await res.text();
+        let data: Record<string, unknown> = {};
+        try {
+          data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+        } catch {
+          return { available: false, error: `Invalid supplier balance response (HTTP ${res.status}).`, syncedAt };
+        }
+
+        if (!res.ok || data.ok === false || data.success === false) {
+          const errObj = data.error && typeof data.error === 'object' ? (data.error as Record<string, unknown>) : null;
+          const msg =
+            (errObj && typeof errObj.message === 'string' && errObj.message) ||
+            (typeof data.error === 'string' && data.error) ||
+            (typeof data.message === 'string' && data.message) ||
+            `Supplier balance unavailable (HTTP ${res.status}).`;
+          return { available: false, error: msg, syncedAt };
+        }
+
+        const nested =
+          (data.data && typeof data.data === 'object' ? (data.data as Record<string, unknown>) : null) ||
+          (data.user && typeof data.user === 'object' ? (data.user as Record<string, unknown>) : null) ||
+          (data.account && typeof data.account === 'object' ? (data.account as Record<string, unknown>) : null);
+
+        const bal = extractNumericBalance(data) ?? extractNumericBalance(nested);
+        if (bal === null) {
+          return { available: false, error: 'Supplier balance field missing in response.', syncedAt };
+        }
+
+        return {
+          available: true,
+          balanceUsd: bal,
+          currency: typeof data.currency === 'string' && data.currency.trim() ? data.currency.trim().toUpperCase() : 'USD',
+          syncedAt
+        };
+      } catch (err) {
+        return {
+          available: false,
+          error: err instanceof Error ? err.message : 'Unable to reach supplier balance endpoint.',
+          syncedAt: new Date().toISOString()
+        };
+      }
+    },
+    bypassCache
+  );
 }
 
 export function stripSupplierMarginsForPublic(products: ProductItem[]): ProductItem[] {

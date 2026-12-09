@@ -1,4 +1,4 @@
-export type PortalRole = 'owner' | 'admin' | 'reseller' | 'buyer';
+export type PortalRole = 'owner' | 'reseller' | 'buyer';
 
 export type NavPage =
   | 'dashboard'
@@ -125,7 +125,7 @@ export interface AccountRecord {
   id: string;
   username: string;
   email: string;
-  role: 'owner' | 'admin' | 'reseller' | 'buyer';
+  role: 'owner' | 'reseller' | 'buyer';
   balanceUsd: number;
   uplink: string;
   status: 'ACTIVE' | 'BANNED';
@@ -180,6 +180,14 @@ export interface SupplierConfigPublic {
   lastSyncedAt: string;
 }
 
+export interface SupplierBalanceSnapshot {
+  available: boolean;
+  balanceUsd?: number;
+  currency?: string;
+  error?: string;
+  syncedAt: string;
+}
+
 export interface RazorpayConfigPublic {
   enabled: boolean;
   keyId: string;
@@ -224,6 +232,7 @@ export interface PortalBootstrapPayload {
   system: SystemConfig;
   razorpay?: RazorpayConfigPublic;
   supplier?: SupplierConfigPublic;
+  supplierBalance?: SupplierBalanceSnapshot;
   financeSummary?: FinanceSummary;
   depositTiers: DepositTier[];
 }

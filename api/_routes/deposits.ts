@@ -1,6 +1,7 @@
 import { submitDepositRequest } from '../_lib/depositHelper.js';
+import { enforceRateLimit } from '../_lib/rateLimit.js';
 import { cancelPendingRazorpayTransaction, verifyAndFulfillRazorpayPayment } from '../_lib/razorpayFulfill.js';
-import { errorResponse, HttpError, jsonResponse, readJsonBody, resolveSessionAccount } from '../_lib/supabase.js';
+import { errorResponse, handleRouteError, jsonResponse, readJsonBody, resolveSessionAccount } from '../_lib/supabase.js';
 
 export async function POST(request: Request): Promise<Response> {
   try {
@@ -46,6 +47,15 @@ export async function POST(request: Request): Promise<Response> {
       return jsonResponse({ success: true, ...res });
     }
 
+    const createGate = enforceRateLimit(request, {
+      bucket: 'deposits_create_actor',
+      keySuffix: actor.username.toLowerCase(),
+      limit: 12,
+      windowMs: 60_000,
+      message: 'Too many deposit requests initiated. Please wait a minute before trying again.'
+    });
+    if (createGate.blockedResponse) return createGate.blockedResponse;
+
     return await submitDepositRequest({
       actor,
       tierInput: body.tier,
@@ -53,9 +63,6 @@ export async function POST(request: Request): Promise<Response> {
       metadataKind: 'seller_deposit'
     });
   } catch (err) {
-    if (!(err instanceof HttpError) || err.status >= 500) {
-      console.error('POST /api/deposits error:', err);
-    }
-    return errorResponse(err instanceof Error ? err.message : 'Failed to submit deposit.', err instanceof HttpError ? err.status : 500);
+    return handleRouteError('POST /api/deposits', err, 'Failed to submit deposit.', 500, true);
   }
 }

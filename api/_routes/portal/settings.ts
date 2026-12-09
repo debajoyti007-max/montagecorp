@@ -1,6 +1,7 @@
 import { DEFAULT_SHOP_BOT, roundMoney, type ShopBotConfig } from '../../_lib/portalConfig.js';
 import {
   errorResponse,
+  handleRouteError,
   jsonResponse,
   readJsonBody,
   resolveSessionAccount,
@@ -22,10 +23,10 @@ export async function POST(request: Request): Promise<Response> {
       newPassword?: string;
     }>(request);
 
-    const privileged = actor.role === 'owner' || actor.role === 'admin';
+    const isOwner = actor.role === 'owner';
 
     if (body.type === 'shop_bot') {
-      if (!privileged && !actor.permissions.telegramBot) {
+      if (!isOwner && !actor.permissions.telegramBot) {
         return errorResponse('Permission denied: Shop Bot access is disabled.', 403);
       }
       const incoming = body.shopBot ?? {};
@@ -71,7 +72,7 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     if (body.type === 'rotate_api_key') {
-      if (!privileged && !actor.permissions.apiAccess) {
+      if (!isOwner && !actor.permissions.apiAccess) {
         return errorResponse('Permission denied: API Access is disabled on this account.', 403);
       }
       const apiKey = await rotateApiKeyForUser(actor.username);
@@ -96,7 +97,6 @@ export async function POST(request: Request): Promise<Response> {
 
     return errorResponse('Unsupported settings update type.', 400);
   } catch (err) {
-    console.error('POST /api/portal/settings error:', err);
-    return errorResponse(err instanceof Error ? err.message : 'Settings update failed.', 500);
+    return handleRouteError('POST /api/portal/settings', err, 'Settings update failed.', 500, true);
   }
 }

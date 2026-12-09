@@ -147,7 +147,7 @@ export async function verifyAndFulfillRazorpayPayment(params: {
     throw new HttpError('Matching order or deposit not found for this Razorpay session.', 404);
   }
 
-  const privileged = params.verifyMode === 'webhook' || params.actorRole === 'owner' || params.actorRole === 'admin';
+  const privileged = params.verifyMode === 'webhook' || params.actorRole === 'owner';
   if (!privileged && params.actorUsername && target.username.toLowerCase() !== params.actorUsername.toLowerCase()) {
     throw new HttpError('Forbidden: Cannot verify another account transaction.', 403);
   }
@@ -346,7 +346,7 @@ export async function cancelPendingRazorpayTransaction(params: {
   order?: BuyerOrderRecord;
   balanceUsd?: number;
 }> {
-  const isPrivileged = params.actorRole === 'owner' || params.actorRole === 'admin';
+  const isPrivileged = params.actorRole === 'owner';
   const rzpOrderId = (params.razorpayOrderId || '').trim();
   const depId = (params.depositId || '').trim();
   const ordId = (params.orderId || '').trim().toUpperCase();

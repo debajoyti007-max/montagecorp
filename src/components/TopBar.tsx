@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { THEME_PRESETS } from '../data/constants.ts';
-import type { NavPage, PortalRole, ThemeId } from '../types/portal.ts';
+import type { NavPage, PortalRole, SupplierBalanceSnapshot, ThemeId } from '../types/portal.ts';
 import { BellIcon, MenuIcon, PaletteIcon, WalletIcon } from './Icons.tsx';
 
 interface TopBarProps {
@@ -8,6 +8,7 @@ interface TopBarProps {
   actualRole?: PortalRole;
   username?: string;
   balanceUsd: number;
+  supplierBalance?: SupplierBalanceSnapshot;
   activeTheme: ThemeId;
   alerts: { id: string; title: string; detail: string }[];
   onNavigate: (page: NavPage) => void;
@@ -21,6 +22,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   actualRole,
   username,
   balanceUsd,
+  supplierBalance,
   activeTheme,
   alerts,
   onNavigate,
@@ -75,7 +77,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           className="brand-mark"
           onClick={() =>
             onNavigate(
-              roleView === 'owner' || roleView === 'admin'
+              roleView === 'owner'
                 ? 'admin-overview'
                 : roleView === 'buyer'
                   ? 'buyer-store'
@@ -84,12 +86,12 @@ export const TopBar: React.FC<TopBarProps> = ({
           }
         >
           <span className="brand-mark-dot" />
-          <span>MONTAGE</span>
+          <span>Montage</span>
         </button>
 
         {!actualRole ? (
           <button type="button" className="wallet-pill" onClick={() => onNavigate('buyer-store')}>
-            <span>STORE</span>
+            <span>Catalog</span>
           </button>
         ) : roleView === 'buyer' ? (
           <button
@@ -101,14 +103,24 @@ export const TopBar: React.FC<TopBarProps> = ({
             <WalletIcon size={15} />
             <span>${displayBalance.toFixed(2)}</span>
           </button>
-        ) : roleView === 'owner' || roleView === 'admin' ? (
-          <button type="button" className="wallet-pill" onClick={() => onNavigate('admin-overview')}>
-            <span>{roleView.toUpperCase()}</span>
+        ) : roleView === 'owner' ? (
+          <button
+            type="button"
+            className="wallet-pill tabular"
+            title={supplierBalance?.error || 'Live supplier wallet balance'}
+            onClick={() => onNavigate('admin-overview')}
+          >
+            <WalletIcon size={15} />
+            <span>
+              {supplierBalance?.available && typeof supplierBalance.balanceUsd === 'number'
+                ? `Owner · $${supplierBalance.balanceUsd.toFixed(2)}`
+                : 'Owner'}
+            </span>
           </button>
         ) : (
           <button type="button" className="wallet-pill tabular" onClick={() => onNavigate('add-balance')}>
             <WalletIcon size={15} />
-            <span>${displayBalance.toFixed(2)}</span>
+            <span>{`$${displayBalance.toFixed(2)}`}</span>
           </button>
         )}
       </div>
@@ -118,10 +130,10 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             className="btn-emerald"
-            style={{ width: 'auto', height: 34, padding: '0 12px', fontSize: 12 }}
+            style={{ width: 'auto', height: 34, padding: '0 14px', fontSize: 13 }}
             onClick={onRequireLogin}
           >
-            Sign In
+            Sign in
           </button>
         )}
 

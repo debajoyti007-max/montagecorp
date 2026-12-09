@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useActionCooldown, useDebouncedValue } from '../utils/async.ts';
 import type {
   AccountPermissions,
   AccountRecord,
@@ -10,6 +11,7 @@ import type {
   NavPage,
   ProductItem,
   RazorpayConfigPublic,
+  SupplierBalanceSnapshot,
   SupplierConfigPublic,
   SystemConfig
 } from '../types/portal.ts';
@@ -24,7 +26,9 @@ export const AdminOverviewView: React.FC<{
   productsCount: number;
   financeSummary?: FinanceSummary;
   supplier?: SupplierConfigPublic;
+  supplierBalance?: SupplierBalanceSnapshot;
   onSyncSupplier: () => Promise<void>;
+  onRefreshBalance?: () => Promise<void>;
   onNavigate: (page: NavPage) => void;
 }> = ({
   accounts,
@@ -34,18 +38,40 @@ export const AdminOverviewView: React.FC<{
   productsCount,
   financeSummary,
   supplier,
+  supplierBalance,
   onSyncSupplier,
+  onRefreshBalance,
   onNavigate
 }) => {
   const [syncing, setSyncing] = useState(false);
+  const [refreshingBal, setRefreshingBal] = useState(false);
+  const syncLockRef = useRef(false);
+  const refreshBalLockRef = useRef(false);
+  const { coolingDown: balCoolingDown, startCooldown: startBalCooldown } = useActionCooldown(4000);
   const pendingCount = deposits.filter((d) => d.status === 'PENDING').length;
   const totalWalletUsd = accounts.reduce((acc, a) => acc + (a.role !== 'owner' ? Number(a.balanceUsd || 0) : 0), 0);
 
+  const handleRefreshBal = async () => {
+    if (!onRefreshBalance || refreshBalLockRef.current || balCoolingDown) return;
+    refreshBalLockRef.current = true;
+    setRefreshingBal(true);
+    try {
+      await onRefreshBalance();
+      startBalCooldown();
+    } finally {
+      refreshBalLockRef.current = false;
+      setRefreshingBal(false);
+    }
+  };
+
   const handleSync = async () => {
+    if (syncLockRef.current) return;
+    syncLockRef.current = true;
     setSyncing(true);
     try {
       await onSyncSupplier();
     } finally {
+      syncLockRef.current = false;
       setSyncing(false);
     }
   };
@@ -55,7 +81,7 @@ export const AdminOverviewView: React.FC<{
       <div className="page-split-head">
         <h1 className="page-split-title">
           <GridIcon size={18} />
-          <span>ADMIN OVERVIEW</span>
+          <span>Overview</span>
         </h1>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
           <span className={`status-pill ${supplier?.hasToken ? 'active' : 'suspended'}`}>
@@ -94,32 +120,69 @@ export const AdminOverviewView: React.FC<{
             ${totalWalletUsd.toFixed(2)}
           </div>
         </div>
+        <div className="kpi-card" title={supplierBalance?.error || 'Upstream sellerdashboard.store account balance'}>
+          <div className="k-label">Supplier Wallet</div>
+          <div
+            className="k-value tabular"
+            style={{ color: supplierBalance?.available ? '#38bdf8' : 'var(--ink-dim)', fontSize: supplierBalance?.available ? undefined : 15 }}
+          >
+            {supplierBalance?.available && typeof supplierBalance.balanceUsd === 'number'
+              ? `$${supplierBalance.balanceUsd.toFixed(2)}`
+              : 'API Restricted'}
+          </div>
+          {onRefreshBalance && (
+            <button
+              type="button"
+              className="btn-ghost"
+              disabled={refreshingBal || balCoolingDown}
+              style={{ marginTop: 6, height: 24, padding: '0 8px', fontSize: 10 }}
+              onClick={handleRefreshBal}
+            >
+              {refreshingBal ? 'Checking...' : balCoolingDown ? 'Updated' : 'Refresh Balance'}
+            </button>
+          )}
+        </div>
       </div>
+
+      {supplierBalance && !supplierBalance.available && supplierBalance.error && (
+        <div
+          className="cyber-frame"
+          style={{
+            marginBottom: 14,
+            fontSize: 12,
+            borderColor: 'rgba(245, 158, 11, 0.4)',
+            color: '#fcd34d'
+          }}
+        >
+          <strong>Supplier Balance Check:</strong> {supplierBalance.error}. Enable <em>Check Balance</em> on your API key in{' '}
+          <code>sellerdashboard.store</code> (or save an enabled token in <strong>Integrations &amp; Rates</strong>) to display your live dollars here.
+        </div>
+      )}
 
       <div className="quick-actions">
         <button type="button" className="btn-primary" onClick={() => onNavigate('admin-accounts')}>
           <UsersIcon size={15} />
-          <span>Wallets &amp; Credits ({accounts.length})</span>
+          <span>Accounts &amp; Wallets ({accounts.length})</span>
         </button>
-        <button type="button" className="btn-emerald" style={{ height: 46 }} onClick={() => onNavigate('dashboard')}>
+        <button type="button" className="btn-emerald" style={{ height: 44 }} onClick={() => onNavigate('dashboard')}>
           <PlusIcon size={15} />
-          <span>Credit &amp; Key Portal</span>
+          <span>Reseller Desk</span>
         </button>
-        <button type="button" className="btn-ghost" style={{ height: 46, justifyContent: 'center' }} onClick={() => onNavigate('admin-deposits')}>
+        <button type="button" className="btn-ghost" style={{ height: 44, justifyContent: 'center' }} onClick={() => onNavigate('admin-deposits')}>
           <PlusIcon size={15} />
-          <span>Deposit Queue{pendingCount > 0 ? ` (${pendingCount})` : ''}</span>
+          <span>Orders &amp; Payments{pendingCount > 0 ? ` (${pendingCount})` : ''}</span>
         </button>
-        <button type="button" className="btn-ghost" style={{ height: 46, justifyContent: 'center' }} onClick={() => onNavigate('admin-catalog')}>
+        <button type="button" className="btn-ghost" style={{ height: 44, justifyContent: 'center' }} onClick={() => onNavigate('admin-catalog')}>
           <KeyIcon size={15} />
           <span>Catalog ({productsCount})</span>
         </button>
-        <button type="button" className="btn-ghost" style={{ height: 46, justifyContent: 'center' }} onClick={handleSync} disabled={syncing}>
+        <button type="button" className="btn-ghost" style={{ height: 44, justifyContent: 'center' }} onClick={handleSync} disabled={syncing}>
           <PlusIcon size={15} />
           <span>{syncing ? 'Syncing...' : 'Sync Supplier'}</span>
         </button>
-        <button type="button" className="btn-ghost" style={{ height: 46, justifyContent: 'center' }} onClick={() => onNavigate('admin-settings')}>
+        <button type="button" className="btn-ghost" style={{ height: 44, justifyContent: 'center' }} onClick={() => onNavigate('admin-settings')}>
           <CodeIcon size={15} />
-          <span>Gateway &amp; Razorpay</span>
+          <span>Integrations &amp; Rates</span>
         </button>
       </div>
 
@@ -154,7 +217,7 @@ export const AdminAccountsView: React.FC<{
     username: string;
     email: string;
     password: string;
-    role: 'reseller' | 'admin' | 'buyer';
+    role: 'reseller' | 'buyer';
     initialBalanceUsd: number;
     permissions: AccountPermissions;
     discountPercent?: number;
@@ -170,7 +233,7 @@ export const AdminAccountsView: React.FC<{
   onBanToggle: (username: string, action: 'BAN' | 'UNBAN') => Promise<void>;
 }> = ({ accounts, products, isRootOwner, onCreateAccount, onAdjustBalance, onUpdateAccess, onBanToggle }) => {
   const [search, setSearch] = useState('');
-  const [roleFilter, setRoleFilter] = useState<'ALL' | 'reseller' | 'buyer' | 'admin'>('ALL');
+  const [roleFilter, setRoleFilter] = useState<'ALL' | 'reseller' | 'buyer'>('ALL');
   const [createOpen, setCreateOpen] = useState(false);
   const [balanceTarget, setBalanceTarget] = useState<AccountRecord | null>(null);
   const [balanceAmount, setBalanceAmount] = useState('10');
@@ -179,35 +242,47 @@ export const AdminAccountsView: React.FC<{
   const [permDraft, setPermDraft] = useState<AccountPermissions | null>(null);
   const [discountDraft, setDiscountDraft] = useState('0');
   const [allowedDraft, setAllowedDraft] = useState<string[]>([]);
+  const [accountActionBusy, setAccountActionBusy] = useState('');
+  const debouncedSearch = useDebouncedValue(search, 200);
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = debouncedSearch.trim().toLowerCase();
     return accounts.filter((a) => {
       if (roleFilter !== 'ALL' && a.role.toLowerCase() !== roleFilter) return false;
       if (!q) return true;
       return a.username.toLowerCase().includes(q) || a.email.toLowerCase().includes(q);
     });
-  }, [accounts, search, roleFilter]);
+  }, [accounts, debouncedSearch, roleFilter]);
 
   const handleBalanceSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!balanceTarget) return;
-    if (await onAdjustBalance(balanceTarget.username, Number(balanceAmount) || 0, balanceMode)) {
-      setBalanceTarget(null);
+    if (!balanceTarget || accountActionBusy) return;
+    setAccountActionBusy(`bal:${balanceTarget.username}`);
+    try {
+      if (await onAdjustBalance(balanceTarget.username, Number(balanceAmount) || 0, balanceMode)) {
+        setBalanceTarget(null);
+      }
+    } finally {
+      setAccountActionBusy('');
     }
   };
 
   const handlePermSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!permTarget || !permDraft) return;
-    await onUpdateAccess(
-      permTarget.username,
-      permDraft,
-      Math.min(90, Math.max(0, Number(discountDraft) || 0)),
-      allowedDraft
-    );
-    setPermTarget(null);
-    setPermDraft(null);
+    if (!permTarget || !permDraft || accountActionBusy) return;
+    setAccountActionBusy(`perm:${permTarget.username}`);
+    try {
+      await onUpdateAccess(
+        permTarget.username,
+        permDraft,
+        Math.min(90, Math.max(0, Number(discountDraft) || 0)),
+        allowedDraft
+      );
+      setPermTarget(null);
+      setPermDraft(null);
+    } finally {
+      setAccountActionBusy('');
+    }
   };
 
   return (
@@ -215,7 +290,7 @@ export const AdminAccountsView: React.FC<{
       <div className="page-split-head">
         <h1 className="page-split-title">
           <UsersIcon size={18} />
-          <span>ACCOUNTS &amp; WALLETS</span>
+          <span>Accounts &amp; Wallets</span>
         </h1>
         <button
           type="button"
@@ -237,7 +312,7 @@ export const AdminAccountsView: React.FC<{
             onChange={(e) => setSearch(e.target.value)}
           />
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            {(['ALL', 'reseller', 'buyer', 'admin'] as const).map((r) => (
+            {(['ALL', 'reseller', 'buyer'] as const).map((r) => (
               <button
                 key={r}
                 type="button"
@@ -262,7 +337,7 @@ export const AdminAccountsView: React.FC<{
       <div className="cyber-frame">
         {filtered.length === 0 ? (
           <div style={{ textAlign: 'center', padding: '24px 12px', color: 'var(--ink-muted)', fontSize: 13 }}>
-            No reseller, admin, or buyer accounts yet. Click <strong style={{ color: '#49e6a8' }}>+ Create Account</strong> above to add a Reseller with starting credits, discount %, and product permissions.
+            No reseller or buyer accounts yet. Click <strong style={{ color: '#49e6a8' }}>+ Create Account</strong> above to add a Reseller with starting credits, discount %, and product permissions.
           </div>
         ) : (
         <div className="data-list">
@@ -290,7 +365,7 @@ export const AdminAccountsView: React.FC<{
                   ${Number(acc.balanceUsd || 0).toFixed(2)}
                 </span>
                 <button type="button" className="btn-ghost" onClick={() => setBalanceTarget(acc)}>Edit Credits</button>
-                {acc.role !== 'owner' && (isRootOwner || acc.role === 'reseller' || acc.role === 'buyer') && (
+                {acc.role !== 'owner' && isRootOwner && (
                   <button
                     type="button"
                     className="btn-ghost"
@@ -322,7 +397,6 @@ export const AdminAccountsView: React.FC<{
 
       <CreateAccountModal
         open={createOpen}
-        allowAdminRole={isRootOwner}
         allowBuyerRole
         allowDiscount
         products={products.filter((p) => p.status !== 'INACTIVE')}
@@ -334,28 +408,30 @@ export const AdminAccountsView: React.FC<{
         <div className="sheet-backdrop" onClick={() => setBalanceTarget(null)} role="presentation">
           <form
             className="sheet-card"
-            style={{ background: '#0b111b', border: '1px solid var(--accent-border)', padding: 18, maxWidth: 400 }}
+            style={{ background: 'var(--panel-solid)', border: '1px solid var(--hairline-strong)', padding: 20, maxWidth: 400 }}
             onClick={(e) => e.stopPropagation()}
             onSubmit={handleBalanceSubmit}
           >
             <div className="drawer-head" style={{ marginBottom: 12 }}>
-              <strong style={{ fontFamily: 'var(--font-mono)', fontSize: 14 }}>WALLET -&gt; @{balanceTarget.username}</strong>
+              <strong style={{ fontSize: 15, fontWeight: 600, color: 'var(--ink)' }}>Wallet · @{balanceTarget.username}</strong>
               <button type="button" className="btn-ghost" style={{ height: 28, padding: '0 8px' }} onClick={() => setBalanceTarget(null)}>
                 <CloseIcon size={14} />
               </button>
             </div>
             <div className="field-group">
-              <label className="field-label">MODE</label>
+              <label className="field-label">Mode</label>
               <select className="text-input" value={balanceMode} onChange={(e) => setBalanceMode(e.target.value as 'add' | 'set')}>
                 <option value="add">Add Balance (+$ USD)</option>
                 {isRootOwner && <option value="set">Set Exact Balance ($ USD)</option>}
               </select>
             </div>
             <div className="field-group">
-              <label className="field-label">AMOUNT ($ USD)</label>
+              <label className="field-label">Amount ($ USD)</label>
               <input type="number" step="0.01" className="text-input tabular" value={balanceAmount} onChange={(e) => setBalanceAmount(e.target.value)} required />
             </div>
-            <button type="submit" className="btn-primary">Apply</button>
+            <button type="submit" className="btn-primary" disabled={Boolean(accountActionBusy)}>
+              {accountActionBusy ? 'Applying...' : 'Apply'}
+            </button>
           </form>
         </div>
       )}
@@ -364,18 +440,18 @@ export const AdminAccountsView: React.FC<{
         <div className="sheet-backdrop" onClick={() => setPermTarget(null)} role="presentation">
           <form
             className="sheet-card"
-            style={{ background: '#0b111b', border: '1px solid var(--accent-border)', padding: 18, maxWidth: 540, overflowY: 'auto' }}
+            style={{ background: 'var(--panel-solid)', border: '1px solid var(--hairline-strong)', padding: 20, maxWidth: 540, overflowY: 'auto' }}
             onClick={(e) => e.stopPropagation()}
             onSubmit={handlePermSubmit}
           >
             <div className="drawer-head" style={{ marginBottom: 12 }}>
-              <strong style={{ fontFamily: 'var(--font-mono)', fontSize: 14 }}>ACCESS · @{permTarget.username}</strong>
+              <strong style={{ fontSize: 15, fontWeight: 600, color: 'var(--ink)' }}>Permissions · @{permTarget.username}</strong>
               <button type="button" className="btn-ghost" style={{ height: 28, padding: '0 8px' }} onClick={() => setPermTarget(null)}>
                 <CloseIcon size={14} />
               </button>
             </div>
             <div className="field-group">
-              <label className="field-label">RESELLER DISCOUNT (% OFF RETAIL, 0-90)</label>
+              <label className="field-label">Reseller Discount (% off retail, 0–90)</label>
               <input
                 type="number"
                 min="0"
@@ -387,7 +463,7 @@ export const AdminAccountsView: React.FC<{
               />
             </div>
             <div className="field-label" style={{ marginBottom: 6 }}>
-              <span>{permTarget.role === 'buyer' ? 'BUYER PERMISSIONS' : 'PERMISSIONS'}</span>
+              <span>{permTarget.role === 'buyer' ? 'Buyer Permissions' : 'Permissions'}</span>
             </div>
             <div className="perm-grid" style={{ marginBottom: 14 }}>
               {(Object.keys(permDraft) as (keyof AccountPermissions)[])
@@ -441,7 +517,9 @@ export const AdminAccountsView: React.FC<{
             )}
             <div className="modal-actions">
               <button type="button" className="btn-ghost" onClick={() => setPermTarget(null)}>Cancel</button>
-              <button type="submit" className="btn-emerald" style={{ width: 'auto', height: 36, padding: '0 16px' }}>Save</button>
+              <button type="submit" className="btn-emerald" style={{ width: 'auto', height: 36, padding: '0 16px' }} disabled={Boolean(accountActionBusy)}>
+                {accountActionBusy ? 'Saving...' : 'Save'}
+              </button>
             </div>
           </form>
         </div>
@@ -463,6 +541,8 @@ export const AdminCatalogView: React.FC<{
   const [bulkMarkup, setBulkMarkup] = useState(String(supplier?.defaultMarkupPercent ?? 0));
   const [editing, setEditing] = useState<ProductItem | null>(null);
   const [savingId, setSavingId] = useState('');
+  const syncLockRef = useRef(false);
+  const debouncedSearch = useDebouncedValue(search, 200);
 
   useEffect(() => {
     if (supplier?.defaultMarkupPercent !== undefined) {
@@ -471,26 +551,32 @@ export const AdminCatalogView: React.FC<{
   }, [supplier?.defaultMarkupPercent]);
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = debouncedSearch.trim().toLowerCase();
     if (!q) return products;
     return products.filter((p) => p.name.toLowerCase().includes(q) || p.platform.toLowerCase().includes(q));
-  }, [products, search]);
+  }, [products, debouncedSearch]);
 
   const runSync = async () => {
+    if (syncLockRef.current) return;
+    syncLockRef.current = true;
     setSyncing(true);
     try {
       await onSyncSupplier();
     } finally {
+      syncLockRef.current = false;
       setSyncing(false);
     }
   };
 
   const runMarkup = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (syncLockRef.current) return;
+    syncLockRef.current = true;
     setSyncing(true);
     try {
       await onApplyMarkup(Math.max(0, Math.min(500, Number(bulkMarkup) || 0)));
     } finally {
+      syncLockRef.current = false;
       setSyncing(false);
     }
   };
@@ -512,12 +598,12 @@ export const AdminCatalogView: React.FC<{
       <div className="page-split-head">
         <h1 className="page-split-title">
           <KeyIcon size={18} />
-          <span>SUPPLIER CATALOG &amp; PRICING</span>
+          <span>Catalog &amp; Pricing</span>
         </h1>
         <span className="rate-pill tabular">{products.length} products</span>
       </div>
 
-      <div className="cyber-frame glow-edge" style={{ marginBottom: 14 }}>
+      <div className="cyber-frame" style={{ marginBottom: 14 }}>
         <div className="page-split-head" style={{ marginBottom: 10 }}>
           <div>
             <strong style={{ fontSize: 13 }}>Upstream Supplier Sync</strong>
@@ -600,7 +686,7 @@ export const AdminCatalogView: React.FC<{
                             padding: '3px 7px',
                             borderRadius: 6,
                             background: 'rgba(15, 23, 42, 0.85)',
-                            border: '1px solid var(--line)'
+                            border: '1px solid var(--hairline)'
                           }}
                         >
                           {v.slot}: Sell ${v.priceUsd.toFixed(2)} | Cost ${cost.toFixed(2)} (
@@ -643,7 +729,7 @@ export const AdminCatalogView: React.FC<{
         <div className="sheet-backdrop" onClick={() => setEditing(null)} role="presentation">
           <form
             className="sheet-card"
-            style={{ background: '#0b111b', border: '1px solid var(--accent-border)', padding: 18, maxWidth: 620, overflowY: 'auto' }}
+            style={{ background: 'var(--panel-solid)', border: '1px solid var(--hairline-strong)', padding: 20, maxWidth: 620, overflowY: 'auto' }}
             onClick={(e) => e.stopPropagation()}
             onSubmit={saveEditProduct}
           >
@@ -656,7 +742,7 @@ export const AdminCatalogView: React.FC<{
 
             <div className="grid-2" style={{ marginBottom: 10 }}>
               <div>
-                <label className="field-label">PLATFORM</label>
+                <label className="field-label">Platform</label>
                 <select
                   className="text-input"
                   value={editing.platform}
@@ -669,7 +755,7 @@ export const AdminCatalogView: React.FC<{
                 </select>
               </div>
               <div>
-                <label className="field-label">STATUS</label>
+                <label className="field-label">Status</label>
                 <select
                   className="text-input"
                   value={editing.status}
@@ -684,7 +770,7 @@ export const AdminCatalogView: React.FC<{
 
             <div className="grid-2" style={{ marginBottom: 14 }}>
               <div>
-                <label className="field-label">VERSION</label>
+                <label className="field-label">Version</label>
                 <input
                   className="text-input"
                   value={editing.version}
@@ -692,7 +778,7 @@ export const AdminCatalogView: React.FC<{
                 />
               </div>
               <div>
-                <label className="field-label">CLIENT DOWNLOAD URL</label>
+                <label className="field-label">Client Download URL</label>
                 <input
                   className="text-input"
                   placeholder="https://..."
@@ -702,7 +788,7 @@ export const AdminCatalogView: React.FC<{
               </div>
             </div>
 
-            <div className="field-label" style={{ marginBottom: 8 }}><span>VARIANT SELLING PRICES ($ USD)</span></div>
+            <div className="field-label" style={{ marginBottom: 8 }}><span>Plan Pricing ($ USD)</span></div>
             <div className="data-list" style={{ marginBottom: 14 }}>
               {editing.variants.map((v, idx) => {
                 const supCost = v.supplierPriceUsd ?? 0;
@@ -757,12 +843,42 @@ export const AdminDepositsView: React.FC<{
   buyerOrders: BuyerOrderRecord[];
   onReviewDeposit: (depositId: string, decision: 'COMPLETED' | 'REJECTED') => Promise<void>;
   onReviewOrder: (orderId: string, decision: 'COMPLETED' | 'REJECTED') => Promise<void>;
-}> = ({ deposits, buyerOrders, onReviewDeposit, onReviewOrder }) => (
+}> = ({ deposits, buyerOrders, onReviewDeposit, onReviewOrder }) => {
+  const [reviewingIds, setReviewingIds] = useState<Set<string>>(() => new Set());
+  const inFlightReviewRef = useRef<Set<string>>(new Set());
+
+  const runDepositReview = async (id: string, decision: 'COMPLETED' | 'REJECTED') => {
+    const tag = `dep:${id}`;
+    if (inFlightReviewRef.current.has(tag)) return;
+    inFlightReviewRef.current.add(tag);
+    setReviewingIds(new Set(inFlightReviewRef.current));
+    try {
+      await onReviewDeposit(id, decision);
+    } finally {
+      inFlightReviewRef.current.delete(tag);
+      setReviewingIds(new Set(inFlightReviewRef.current));
+    }
+  };
+
+  const runOrderReview = async (id: string, decision: 'COMPLETED' | 'REJECTED') => {
+    const tag = `ord:${id}`;
+    if (inFlightReviewRef.current.has(tag)) return;
+    inFlightReviewRef.current.add(tag);
+    setReviewingIds(new Set(inFlightReviewRef.current));
+    try {
+      await onReviewOrder(id, decision);
+    } finally {
+      inFlightReviewRef.current.delete(tag);
+      setReviewingIds(new Set(inFlightReviewRef.current));
+    }
+  };
+
+  return (
   <div>
     <div className="page-split-head">
       <h1 className="page-split-title">
         <PlusIcon size={18} />
-        <span>DEPOSIT &amp; ORDER QUEUE</span>
+        <span>Orders &amp; Payments</span>
       </h1>
     </div>
     <div className="cyber-frame" style={{ marginBottom: 16 }}>
@@ -784,10 +900,21 @@ export const AdminDepositsView: React.FC<{
               </div>
               {d.status === 'PENDING' && (
                 <div style={{ display: 'flex', gap: 6 }}>
-                  <button type="button" className="btn-emerald" style={{ width: 'auto', height: 32, padding: '0 12px', fontSize: 11 }} onClick={() => onReviewDeposit(d.id, 'COMPLETED')}>
-                    {d.method === 'Razorpay' ? 'Verify Razorpay' : 'Approve'}
+                  <button
+                    type="button"
+                    className="btn-emerald"
+                    style={{ width: 'auto', height: 32, padding: '0 12px', fontSize: 11 }}
+                    disabled={reviewingIds.has(`dep:${d.id}`)}
+                    onClick={() => void runDepositReview(d.id, 'COMPLETED')}
+                  >
+                    {reviewingIds.has(`dep:${d.id}`) ? 'Working...' : d.method === 'Razorpay' ? 'Verify Razorpay' : 'Approve'}
                   </button>
-                  <button type="button" className="btn-danger-outline" onClick={() => onReviewDeposit(d.id, 'REJECTED')}>
+                  <button
+                    type="button"
+                    className="btn-danger-outline"
+                    disabled={reviewingIds.has(`dep:${d.id}`)}
+                    onClick={() => void runDepositReview(d.id, 'REJECTED')}
+                  >
                     {d.method === 'Razorpay' ? 'Cancel' : 'Reject'}
                   </button>
                 </div>
@@ -821,10 +948,21 @@ export const AdminDepositsView: React.FC<{
               </div>
               {o.status === 'PENDING' && (
                 <div style={{ display: 'flex', gap: 6 }}>
-                  <button type="button" className="btn-emerald" style={{ width: 'auto', height: 32, padding: '0 12px', fontSize: 11 }} onClick={() => onReviewOrder(o.id, 'COMPLETED')}>
-                    {o.method === 'Razorpay' ? 'Verify Razorpay' : 'Approve & Mint'}
+                  <button
+                    type="button"
+                    className="btn-emerald"
+                    style={{ width: 'auto', height: 32, padding: '0 12px', fontSize: 11 }}
+                    disabled={reviewingIds.has(`ord:${o.id}`)}
+                    onClick={() => void runOrderReview(o.id, 'COMPLETED')}
+                  >
+                    {reviewingIds.has(`ord:${o.id}`) ? 'Working...' : o.method === 'Razorpay' ? 'Verify Razorpay' : 'Approve & Mint'}
                   </button>
-                  <button type="button" className="btn-danger-outline" onClick={() => onReviewOrder(o.id, 'REJECTED')}>
+                  <button
+                    type="button"
+                    className="btn-danger-outline"
+                    disabled={reviewingIds.has(`ord:${o.id}`)}
+                    onClick={() => void runOrderReview(o.id, 'REJECTED')}
+                  >
                     {o.method === 'Razorpay' ? 'Cancel' : 'Reject'}
                   </button>
                 </div>
@@ -835,25 +973,41 @@ export const AdminDepositsView: React.FC<{
       )}
     </div>
   </div>
-);
+  );
+};
 
 export const AdminKeysView: React.FC<{
   keys: LicenseKeyRecord[];
   onKeyAction: (action: 'pause' | 'reset_hwid' | 'ban' | 'unban' | 'delete', key: string) => Promise<void>;
 }> = ({ keys, onKeyAction }) => {
   const [search, setSearch] = useState('');
+  const [actingKeys, setActingKeys] = useState<Set<string>>(() => new Set());
+  const inFlightKeysRef = useRef<Set<string>>(new Set());
+  const debouncedSearch = useDebouncedValue(search, 200);
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = debouncedSearch.trim().toLowerCase();
     if (!q) return keys;
     return keys.filter((k) => k.key.toLowerCase().includes(q) || k.creatorUsername.toLowerCase().includes(q) || k.productName.toLowerCase().includes(q));
-  }, [keys, search]);
+  }, [keys, debouncedSearch]);
+
+  const runAction = async (action: 'pause' | 'reset_hwid' | 'ban' | 'unban' | 'delete', key: string) => {
+    if (inFlightKeysRef.current.has(key)) return;
+    inFlightKeysRef.current.add(key);
+    setActingKeys(new Set(inFlightKeysRef.current));
+    try {
+      await onKeyAction(action, key);
+    } finally {
+      inFlightKeysRef.current.delete(key);
+      setActingKeys(new Set(inFlightKeysRef.current));
+    }
+  };
 
   return (
     <div>
       <div className="page-split-head">
         <h1 className="page-split-title">
           <HistoryIcon size={18} />
-          <span>ALL LICENSE KEYS</span>
+          <span>Issued Licenses</span>
         </h1>
         <span className="rate-pill tabular">{filtered.length}</span>
       </div>
@@ -880,19 +1034,20 @@ export const AdminKeysView: React.FC<{
               </div>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                 {k.deviceHwid && (
-                  <button type="button" className="btn-ghost" onClick={() => onKeyAction('reset_hwid', k.key)}>Reset HWID</button>
+                  <button type="button" className="btn-ghost" disabled={actingKeys.has(k.key)} onClick={() => void runAction('reset_hwid', k.key)}>Reset HWID</button>
                 )}
-                <button type="button" className="btn-ghost" onClick={() => onKeyAction('pause', k.key)}>
+                <button type="button" className="btn-ghost" disabled={actingKeys.has(k.key)} onClick={() => void runAction('pause', k.key)}>
                   {k.status === 'PAUSED' ? 'Resume' : 'Pause'}
                 </button>
                 <button
                   type="button"
                   className={k.status === 'BANNED' ? 'btn-ghost' : 'btn-danger-outline'}
-                  onClick={() => onKeyAction(k.status === 'BANNED' ? 'unban' : 'ban', k.key)}
+                  disabled={actingKeys.has(k.key)}
+                  onClick={() => void runAction(k.status === 'BANNED' ? 'unban' : 'ban', k.key)}
                 >
                   {k.status === 'BANNED' ? 'Unban' : 'Ban'}
                 </button>
-                <button type="button" className="btn-danger-outline" onClick={() => onKeyAction('delete', k.key)}>Delete</button>
+                <button type="button" className="btn-danger-outline" disabled={actingKeys.has(k.key)} onClick={() => void runAction('delete', k.key)}>Delete</button>
               </div>
             </div>
           ))}
@@ -925,6 +1080,8 @@ export const AdminSettingsView: React.FC<{
   const [rzpKeyId, setRzpKeyId] = useState(razorpay?.keyId || '');
   const [rzpKeySecret, setRzpKeySecret] = useState('');
   const [rzpWebhookSecret, setRzpWebhookSecret] = useState('');
+  const [savingSection, setSavingSection] = useState<'system' | 'supplier' | 'razorpay' | ''>('');
+  const saveLockRef = useRef(false);
 
   const webhookEndpoint =
     typeof window !== 'undefined' && !window.location.hostname.includes('-montage-crp.vercel.app')
@@ -949,29 +1106,53 @@ export const AdminSettingsView: React.FC<{
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    await onSaveSystem(form);
+    if (saveLockRef.current) return;
+    saveLockRef.current = true;
+    setSavingSection('system');
+    try {
+      await onSaveSystem(form);
+    } finally {
+      saveLockRef.current = false;
+      setSavingSection('');
+    }
   };
 
   const handleSaveSupplier = async (e: React.FormEvent) => {
     e.preventDefault();
-    await onSaveSupplier({
-      apiUrl: supUrl,
-      ...(supToken.trim() ? { apiToken: supToken.trim() } : {}),
-      defaultMarkupPercent: Math.max(0, Math.min(500, Number(supMarkup) || 0))
-    });
-    setSupToken('');
+    if (saveLockRef.current) return;
+    saveLockRef.current = true;
+    setSavingSection('supplier');
+    try {
+      await onSaveSupplier({
+        apiUrl: supUrl,
+        ...(supToken.trim() ? { apiToken: supToken.trim() } : {}),
+        defaultMarkupPercent: Math.max(0, Math.min(500, Number(supMarkup) || 0))
+      });
+      setSupToken('');
+    } finally {
+      saveLockRef.current = false;
+      setSavingSection('');
+    }
   };
 
   const handleSaveRazorpay = async (e: React.FormEvent) => {
     e.preventDefault();
-    await onSaveRazorpay({
-      enabled: rzpEnabled,
-      keyId: rzpKeyId.trim(),
-      ...(rzpKeySecret.trim() ? { keySecret: rzpKeySecret.trim() } : {}),
-      ...(rzpWebhookSecret.trim() ? { webhookSecret: rzpWebhookSecret.trim() } : {})
-    });
-    setRzpKeySecret('');
-    setRzpWebhookSecret('');
+    if (saveLockRef.current) return;
+    saveLockRef.current = true;
+    setSavingSection('razorpay');
+    try {
+      await onSaveRazorpay({
+        enabled: rzpEnabled,
+        keyId: rzpKeyId.trim(),
+        ...(rzpKeySecret.trim() ? { keySecret: rzpKeySecret.trim() } : {}),
+        ...(rzpWebhookSecret.trim() ? { webhookSecret: rzpWebhookSecret.trim() } : {})
+      });
+      setRzpKeySecret('');
+      setRzpWebhookSecret('');
+    } finally {
+      saveLockRef.current = false;
+      setSavingSection('');
+    }
   };
 
   return (
@@ -979,7 +1160,7 @@ export const AdminSettingsView: React.FC<{
       <div className="page-split-head">
         <h1 className="page-split-title">
           <CodeIcon size={18} />
-          <span>GATEWAY, SUPPLIER &amp; RAZORPAY</span>
+          <span>Integrations &amp; Rates</span>
         </h1>
       </div>
 
@@ -992,7 +1173,7 @@ export const AdminSettingsView: React.FC<{
       <form className="cyber-frame" style={{ marginBottom: 16 }} onSubmit={handleSave}>
         <strong style={{ fontSize: 13, display: 'block', marginBottom: 12 }}>Portal Conversion &amp; Access Controls</strong>
         <div className="field-group">
-          <label className="field-label">USDT TO INR RATE (₹)</label>
+          <label className="field-label">USD / USDT to INR Rate (₹)</label>
           <input
             type="number"
             className="text-input tabular"
@@ -1021,12 +1202,16 @@ export const AdminSettingsView: React.FC<{
             <span>Maintenance Mode</span>
           </label>
         </div>
-        {isRootOwner && <button type="submit" className="btn-primary">Save Portal Settings</button>}
+        {isRootOwner && (
+          <button type="submit" className="btn-primary" disabled={Boolean(savingSection)}>
+            {savingSection === 'system' ? 'Saving...' : 'Save Portal Settings'}
+          </button>
+        )}
       </form>
 
       {isRootOwner && (
         <>
-          <form className="cyber-frame glow-edge" style={{ marginBottom: 16 }} onSubmit={handleSaveSupplier}>
+          <form className="cyber-frame" style={{ marginBottom: 16 }} onSubmit={handleSaveSupplier}>
             <div className="page-split-head" style={{ marginBottom: 12 }}>
               <strong style={{ fontSize: 13 }}>Upstream Supplier API Credentials</strong>
               <span className={`status-pill ${supplier?.hasToken ? 'active' : 'suspended'}`}>
@@ -1034,7 +1219,7 @@ export const AdminSettingsView: React.FC<{
               </span>
             </div>
             <div className="field-group">
-              <label className="field-label">SUPPLIER API BASE URL</label>
+              <label className="field-label">Supplier API Base URL</label>
               <input
                 type="url"
                 className="text-input mono-code"
@@ -1044,7 +1229,7 @@ export const AdminSettingsView: React.FC<{
               />
             </div>
             <div className="field-group">
-              <label className="field-label">ROTATE SUPPLIER API TOKEN (AES-256 ENCRYPTED)</label>
+              <label className="field-label">Rotate Supplier API Token (AES-256)</label>
               <input
                 type="password"
                 className="text-input mono-code"
@@ -1054,7 +1239,7 @@ export const AdminSettingsView: React.FC<{
               />
             </div>
             <div className="field-group">
-              <label className="field-label">DEFAULT SYNC MARKUP % (FOR NEW ITEMS)</label>
+              <label className="field-label">Default Catalog Markup (%)</label>
               <input
                 type="number"
                 min="0"
@@ -1065,10 +1250,12 @@ export const AdminSettingsView: React.FC<{
                 onChange={(e) => setSupMarkup(e.target.value)}
               />
             </div>
-            <button type="submit" className="btn-emerald">Save Supplier Config</button>
+            <button type="submit" className="btn-emerald" disabled={Boolean(savingSection)}>
+              {savingSection === 'supplier' ? 'Saving...' : 'Save Supplier Config'}
+            </button>
           </form>
 
-          <form className="cyber-frame glow-edge" onSubmit={handleSaveRazorpay}>
+          <form className="cyber-frame" onSubmit={handleSaveRazorpay}>
             <div className="page-split-head" style={{ marginBottom: 12 }}>
               <strong style={{ fontSize: 13 }}>Razorpay Standard Checkout Gateway</strong>
               <span className={`status-pill ${rzpEnabled && razorpay?.hasKeySecret ? 'active' : 'suspended'}`}>
@@ -1082,7 +1269,7 @@ export const AdminSettingsView: React.FC<{
               </div>
             </div>
             <div className="field-group">
-              <label className="field-label">RAZORPAY KEY ID (rzp_test_... / rzp_live_...)</label>
+              <label className="field-label">Razorpay Key ID</label>
               <input
                 type="text"
                 className="text-input mono-code"
@@ -1093,7 +1280,7 @@ export const AdminSettingsView: React.FC<{
             </div>
             <div className="grid-2">
               <div className="field-group">
-                <label className="field-label">KEY SECRET (AES-256 ENCRYPTED)</label>
+                <label className="field-label">Key Secret (AES-256 encrypted)</label>
                 <input
                   type="password"
                   className="text-input mono-code"
@@ -1103,7 +1290,7 @@ export const AdminSettingsView: React.FC<{
                 />
               </div>
               <div className="field-group">
-                <label className="field-label">WEBHOOK SECRET (HMAC-SHA256)</label>
+                <label className="field-label">Webhook Secret (HMAC-SHA256)</label>
                 <input
                   type="password"
                   className="text-input mono-code"
@@ -1119,7 +1306,9 @@ export const AdminSettingsView: React.FC<{
                 <span>Enable Razorpay Checkout</span>
               </label>
             </div>
-            <button type="submit" className="btn-primary">Save Razorpay Config</button>
+            <button type="submit" className="btn-primary" disabled={Boolean(savingSection)}>
+              {savingSection === 'razorpay' ? 'Saving...' : 'Save Razorpay Config'}
+            </button>
           </form>
         </>
       )}
