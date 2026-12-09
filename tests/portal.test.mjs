@@ -1708,6 +1708,9 @@ test('Admin review_deposit/review_order block unpaid Razorpay bypass, loadSystem
     if (u.includes('/orders/order_UnpaidOrd/payments')) {
       return new Response(JSON.stringify({ items: [] }), { status: 200 });
     }
+    if (u === 'https://api.razorpay.com/v1/orders' && method === 'POST') {
+      return new Response(JSON.stringify({ error: { description: 'Authentication failed' } }), { status: 401 });
+    }
     return new Response(JSON.stringify([]), { status: 200 });
   };
 
@@ -1763,6 +1766,19 @@ test('Admin review_deposit/review_order block unpaid Razorpay bypass, loadSystem
     );
     assert.equal(rejectPaidRes.status, 409);
     assert.equal(deletedDeposit, false);
+
+    // 6. POST /api/deposits awaits submitDepositRequest and surfaces Razorpay 401 JSON cleanly
+    const depAuthErrRes = await routerPost(
+      new Request('https://montage.test/api/router?route=deposits', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer owner-tok' },
+        body: JSON.stringify({ action: 'create', tier: { id: 'tier-1', payUsd: 1, creditUsd: 1 }, method: 'RAZORPAY' })
+      })
+    );
+    assert.equal(depAuthErrRes.status, 500);
+    const depAuthBody = await depAuthErrRes.json();
+    assert.equal(depAuthBody.success, false);
+    assert.match(depAuthBody.error, /Razorpay API authentication failed/i);
   } finally {
     globalThis.fetch = prevFetch;
     restoreEnv('SUPABASE_URL', prevUrl);

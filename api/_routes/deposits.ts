@@ -46,7 +46,7 @@ export async function POST(request: Request): Promise<Response> {
       return jsonResponse({ success: true, ...res });
     }
 
-    return submitDepositRequest({
+    return await submitDepositRequest({
       actor,
       tierInput: body.tier,
       methodRaw: typeof body.method === 'string' ? body.method.trim() : 'RAZORPAY',

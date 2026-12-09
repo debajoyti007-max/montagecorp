@@ -130,7 +130,7 @@ export async function POST(request: Request): Promise<Response> {
       if (actor.role !== 'owner' && !actor.permissions.addBalance && !actor.permissions.deposits) {
         return errorResponse('Permission denied: Adding wallet credits is disabled on your account.', 403);
       }
-      return submitDepositRequest({
+      return await submitDepositRequest({
         actor,
         tierInput: body.tier,
         methodRaw: typeof body.method === 'string' ? body.method.trim() : 'RAZORPAY',
