@@ -1,6 +1,7 @@
 import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { getSessionToken, portalApi, readPublicBootstrapCache } from './api/client.ts';
 import { DrawerMenu } from './components/DrawerMenu.tsx';
+import { StorefrontFooter } from './components/StorefrontFooter.tsx';
 import { TopBar } from './components/TopBar.tsx';
 import { BUYER_DEPOSIT_TIERS, defaultPageForRole, DEPOSIT_TIERS, THEME_PRESETS } from './data/constants.ts';
 import { BuyerOrdersView, BuyerStoreView, BuyerVerifyView, BuyerWalletView } from './pages/BuyerPages.tsx';
@@ -962,6 +963,7 @@ export const App: React.FC = () => {
         </>
         )}
         </Suspense>
+        <StorefrontFooter brandName={data.system.brandName} />
       </main>
 
       {toast && <div className={`toast-banner ${toast.kind}`}>{toast.message}</div>}
