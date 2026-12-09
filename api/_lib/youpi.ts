@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { YoupiConfigPublic } from './portalConfig.js';
 import { decryptApiToken, encryptApiToken, invalidateConfigCache, loadConfigMap, sbFetch } from './supabase.js';
 
-export interface StoredYoupiConfig {
+interface StoredYoupiConfig {
   enabled?: boolean;
   apiUrl?: string;
   merchantId?: string;

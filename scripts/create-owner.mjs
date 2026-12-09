@@ -1,20 +1,4 @@
-import fs from 'node:fs';
-import path from 'node:path';
-
-function loadEnvLocal() {
-  const envPath = path.join(process.cwd(), '.env.local');
-  if (!fs.existsSync(envPath)) return;
-  for (const raw of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line || line.startsWith('#')) continue;
-    const eq = line.indexOf('=');
-    if (eq <= 0) continue;
-    const k = line.slice(0, eq).trim();
-    const rawVal = line.slice(eq + 1).trim();
-    const v = rawVal.replace(/^(['"])(.*)\1$/, '$2');
-    if (!process.env[k]) process.env[k] = v;
-  }
-}
+import { loadEnvLocal } from './load-env.mjs';
 
 loadEnvLocal();
 

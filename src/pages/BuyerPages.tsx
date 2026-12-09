@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useEscapeKey } from '../utils/motion.ts';
 import type {
   BuyerOrderRecord,
@@ -77,7 +77,6 @@ export const BuyerStoreView: React.FC<{
   const effPriceInr = Math.max(1, Math.round(effPriceUsd * Math.max(1, system.usdtToInrRate)));
   const hasEnoughCredits = isAuthenticated && canBuyWithCredits && userBalanceUsd >= effPriceUsd;
 
-  const popupRef = useRef<HTMLDivElement | null>(null);
   useEscapeKey(Boolean(popupProduct), () => setPopupProduct(null));
   useEscapeKey(Boolean(selected), () => setSelected(null));
 
@@ -360,7 +359,6 @@ export const BuyerStoreView: React.FC<{
       {popupProduct && (
         <div className="sheet-backdrop" onClick={() => setPopupProduct(null)} role="presentation">
           <div
-            ref={popupRef}
             className="sheet-card"
             role="dialog"
             aria-label={popupProduct.name}

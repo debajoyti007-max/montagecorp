@@ -2,7 +2,7 @@ import { roundMoney } from './portalConfig.js';
 import { callSupplierGenerateKey } from './supplier.js';
 import { formatLicenseKey, loadProducts, sbFetch, sbRpc } from './supabase.js';
 
-export interface BuyerOrderForFulfill {
+interface BuyerOrderForFulfill {
   id: string;
   product_id: string;
   product_name: string;

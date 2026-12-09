@@ -1,8 +1,8 @@
-import React, { useRef } from 'react';
+import React from 'react';
 import { useEscapeKey } from '../utils/motion.ts';
 import { CloseIcon } from './Icons.tsx';
 
-export interface RadioSheetOption {
+interface RadioSheetOption {
   id: string;
   label: string;
   meta?: string;
@@ -25,7 +25,6 @@ export const RadioSheetModal: React.FC<RadioSheetModalProps> = ({
   onSelect,
   onClose
 }) => {
-  const cardRef = useRef<HTMLDivElement | null>(null);
   useEscapeKey(open, onClose);
 
   if (!open) return null;
@@ -34,7 +33,6 @@ export const RadioSheetModal: React.FC<RadioSheetModalProps> = ({
     <div className="sheet-backdrop" onClick={onClose} role="presentation">
       <div
         className="sheet-card"
-        ref={cardRef}
         role="dialog"
         aria-label={title}
         onClick={(e) => e.stopPropagation()}

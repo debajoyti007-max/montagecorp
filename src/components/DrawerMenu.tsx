@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React from 'react';
 import { useEscapeKey } from '../utils/motion.ts';
 import type { AccountPermissions, NavPage, PortalRole } from '../types/portal.ts';
 import {
@@ -45,8 +45,6 @@ export const DrawerMenu: React.FC<DrawerMenuProps> = ({
   onClose,
   onLogout
 }) => {
-  const panelRef = useRef<HTMLElement | null>(null);
-  const backdropRef = useRef<HTMLDivElement | null>(null);
   useEscapeKey(open, onClose);
 
   if (!open) return null;
@@ -128,8 +126,8 @@ export const DrawerMenu: React.FC<DrawerMenuProps> = ({
 
   return (
     <>
-      <div className="drawer-backdrop" ref={backdropRef} onClick={onClose} aria-hidden="true" />
-      <aside className="drawer-panel" ref={panelRef} role="dialog" aria-label="Menu">
+      <div className="drawer-backdrop" onClick={onClose} aria-hidden="true" />
+      <aside className="drawer-panel" role="dialog" aria-label="Menu">
         <div className="drawer-head">
           <div className="drawer-brand">
             <span style={{ color: 'var(--accent-strong)' }}>◈</span>

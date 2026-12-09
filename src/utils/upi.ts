@@ -11,7 +11,7 @@ function sanitizeUpiField(raw: string, maxLen: number): string {
     .slice(0, maxLen);
 }
 
-export interface UpiUriOptions {
+interface UpiUriOptions {
   payeeVpa: string;
   payeeName?: string;
   amountInr?: number | null;
@@ -48,7 +48,7 @@ export function buildUpiPaymentUri(opts: UpiUriOptions): string {
   return `upi://pay?${params.toString().replace(/\+/g, '%20')}`;
 }
 
-export type UpiAppId = 'phonepe' | 'gpay' | 'paytm';
+type UpiAppId = 'phonepe' | 'gpay' | 'paytm';
 
 const UPI_APP_PACKAGES: Record<UpiAppId, string> = {
   phonepe: 'com.phonepe.app',

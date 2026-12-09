@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useState } from 'react';
 import { BoltIcon, LockIcon } from '../components/Icons.tsx';
 
 interface LoginPageProps {
@@ -24,7 +24,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
-  const cardRef = useRef<HTMLDivElement | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -59,7 +58,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 
   return (
     <div className="login-wrap">
-      <div className="narrow-shell" style={{ width: '100%' }} ref={cardRef}>
+      <div className="narrow-shell" style={{ width: '100%' }}>
         <div className="section-hero-title" style={{ marginBottom: 18 }}>
           <h1>
             <span className="brand-mark-dot" />

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useEscapeKey } from '../utils/motion.ts';
 import { DEFAULT_SELLER_PERMISSIONS } from '../data/constants.ts';
 import type { AccountPermissions, ProductItem } from '../types/portal.ts';
@@ -82,7 +82,6 @@ export const CreateAccountModal: React.FC<CreateAccountModalProps> = ({
   const [allowedProducts, setAllowedProducts] = useState<string[]>([]);
   const [permissions, setPermissions] = useState<AccountPermissions>(() => initialPermsForActor(actorPermissions));
   const [busy, setBusy] = useState(false);
-  const cardRef = useRef<HTMLFormElement | null>(null);
   useEscapeKey(open, onClose);
 
   useEffect(() => {
@@ -138,7 +137,6 @@ export const CreateAccountModal: React.FC<CreateAccountModalProps> = ({
   return (
     <div className="sheet-backdrop" onClick={onClose} role="presentation">
       <form
-        ref={cardRef}
         className="sheet-card"
         style={{
           maxWidth: 560,

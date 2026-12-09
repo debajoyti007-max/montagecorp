@@ -16,14 +16,14 @@ import {
   sbFetch
 } from './supabase.js';
 
-export interface StoredSupplierConfig {
+interface StoredSupplierConfig {
   apiUrl?: string;
   tokenEnc?: string;
   defaultMarkupPercent?: number;
   lastSyncedAt?: string;
 }
 
-export interface SupplierCatalogItem {
+interface SupplierCatalogItem {
   duration_id: number;
   product_id: number;
   name: string;
@@ -428,31 +428,6 @@ export async function callSupplierGenerateKey(params: {
   }
 
   return { keys, raw: data };
-}
-
-export async function fetchSupplierHistory(): Promise<{ ok: boolean; history: unknown[]; error?: string }> {
-  try {
-    const settings = await loadSupplierSettings();
-    if (!settings.token) return { ok: false, history: [], error: 'Supplier token missing' };
-    const res = await fetch(`${settings.apiUrl}/history.php`, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${settings.token}`,
-        'X-API-Token': settings.token,
-        Accept: 'application/json',
-        'User-Agent': 'montage-corporation-server/2.0'
-      },
-      signal: AbortSignal.timeout(10000)
-    });
-    const text = await res.text();
-    const data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
-    if (!res.ok || data.ok === false) {
-      return { ok: false, history: [], error: String(data.error || `HTTP ${res.status}`) };
-    }
-    return { ok: true, history: Array.isArray(data.history) ? data.history : [] };
-  } catch (err) {
-    return { ok: false, history: [], error: err instanceof Error ? err.message : 'Unavailable' };
-  }
 }
 
 export function stripSupplierMarginsForPublic(products: ProductItem[]): ProductItem[] {

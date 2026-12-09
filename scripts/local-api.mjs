@@ -1,29 +1,13 @@
 import http from 'node:http';
-import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { loadEnvLocal } from './load-env.mjs';
 
 const ROOT = process.cwd();
 const API_DIR = path.join(ROOT, '.api-dist');
 const PORT = Number(process.env.API_PORT || 8787);
 
-function loadEnvLocal() {
-  const envPath = path.join(ROOT, '.env.local');
-  if (!fs.existsSync(envPath)) return;
-  const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const eq = trimmed.indexOf('=');
-    if (eq <= 0) continue;
-    const k = trimmed.slice(0, eq).trim();
-    const rawVal = trimmed.slice(eq + 1).trim();
-    const v = rawVal.replace(/^(['"])(.*)\1$/, '$2');
-    if (!process.env[k]) process.env[k] = v;
-  }
-}
-
-loadEnvLocal();
+loadEnvLocal(ROOT);
 
 const ROUTE_MAP = new Map([
   ['/api/auth/login', 'router.js'],

@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
+import { loadEnvLocal } from '../scripts/load-env.mjs';
 import {
   BUYER_DEPOSIT_TIERS,
   computeDepositAmounts,
@@ -36,18 +35,7 @@ function restoreEnv(key, prev) {
 }
 
 function loadEnvLocalIfPresent() {
-  const envPath = path.join(process.cwd(), '.env.local');
-  if (!fs.existsSync(envPath)) return false;
-  for (const raw of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line || line.startsWith('#')) continue;
-    const idx = line.indexOf('=');
-    if (idx <= 0) continue;
-    const key = line.slice(0, idx).trim();
-    const rawVal = line.slice(idx + 1).trim();
-    const val = rawVal.replace(/^(['"])(.*)\1$/, '$2');
-    if (!process.env[key]) process.env[key] = val;
-  }
+  if (!loadEnvLocal()) return false;
   return Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SECRET_KEY);
 }
 

@@ -76,7 +76,7 @@ export interface DepositTier {
   bonusBadge: string;
 }
 
-export type KeyStatus = 'WAITING' | 'ACTIVE' | 'PAUSED' | 'EXPIRED' | 'BANNED';
+type KeyStatus = 'WAITING' | 'ACTIVE' | 'PAUSED' | 'EXPIRED' | 'BANNED';
 
 export interface LicenseKeyRecord {
   id: string;

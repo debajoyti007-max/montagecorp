@@ -34,7 +34,7 @@ export interface DbAccountRow {
   created_at?: string;
 }
 
-export interface DbProductRow {
+interface DbProductRow {
   id: string;
   name: string;
   platform: string;
@@ -112,7 +112,7 @@ export function decryptApiToken(payload: string): string {
   }
 }
 
-export function generateSecureRandomSegment(len: number): string {
+function generateSecureRandomSegment(len: number): string {
   const bytes = crypto.randomBytes(len);
   let out = '';
   for (let i = 0; i < len; i++) {
@@ -203,7 +203,7 @@ export async function sbRpc<T = Record<string, unknown>>(fnName: string, params:
   });
 }
 
-export function mapAccountToActor(row: DbAccountRow, sessionToken = ''): SessionActor {
+function mapAccountToActor(row: DbAccountRow, sessionToken = ''): SessionActor {
   const role = normalizeRole(row.role);
   const rawDisc = Number(row.discount_percent);
   const discountPercent =

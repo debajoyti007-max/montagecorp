@@ -82,7 +82,3 @@ export function roundMoney(n: number): number {
 export function computeDepositPayableInr(payUsd: number, usdtToInrRate: number): number {
   return roundMoney(Math.max(0, payUsd) * Math.max(1, usdtToInrRate));
 }
-
-export function computeDepositCreditInr(creditUsd: number, usdtToInrRate: number): number {
-  return roundMoney(Math.max(0, creditUsd) * Math.max(1, usdtToInrRate));
-}

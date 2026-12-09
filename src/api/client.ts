@@ -52,7 +52,7 @@ export function getSessionToken(): string {
   }
 }
 
-export function setSessionToken(token: string): void {
+function setSessionToken(token: string): void {
   try {
     if (token) {
       window.localStorage.setItem(TOKEN_STORAGE_KEY, token);

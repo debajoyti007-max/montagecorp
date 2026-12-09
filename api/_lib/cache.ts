@@ -54,7 +54,3 @@ export function invalidateCacheKey(key: string): void {
   const scopedKey = `${cacheScope()}::${key}`;
   VALUE_CACHE.delete(scopedKey);
 }
-
-export function invalidateAllCache(): void {
-  VALUE_CACHE.clear();
-}

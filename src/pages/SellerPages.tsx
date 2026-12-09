@@ -41,11 +41,10 @@ export const DashboardView: React.FC<{
   subSellers: AccountRecord[];
   onNavigate: (page: NavPage) => void;
 }> = ({ user, keys, activities, subSellers, onNavigate }) => {
-  const rootRef = useRef<HTMLDivElement | null>(null);
   const activeCount = keys.filter((k) => k.status === 'ACTIVE' || k.status === 'WAITING').length;
 
   return (
-    <div ref={rootRef}>
+    <div>
       <div className="page-split-head dash-item">
         <h1 className="page-split-title">
           <GridIcon size={18} />
@@ -143,7 +142,6 @@ export const KeyGeneratorView: React.FC<{
   const [pickerOpen, setPickerOpen] = useState<'none' | 'product' | 'validity'>('none');
   const [busy, setBusy] = useState(false);
   const [mintedKeys, setMintedKeys] = useState<string[]>([]);
-  const panelRef = useRef<HTMLDivElement | null>(null);
   const mintedRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -209,7 +207,7 @@ export const KeyGeneratorView: React.FC<{
         <p>SELECT PRODUCT, VARIANT &amp; QUANTITY</p>
       </div>
 
-      <div className="cyber-frame glow-edge" ref={panelRef}>
+      <div className="cyber-frame glow-edge">
         <div className="field-group">
           <div className="field-label"><span>▣</span><span>PRODUCT</span></div>
           <button type="button" className="select-trigger" onClick={() => setPickerOpen('product')}>
