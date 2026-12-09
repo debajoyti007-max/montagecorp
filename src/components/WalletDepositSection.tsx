@@ -1,20 +1,27 @@
-import React, { lazy, Suspense, useState } from 'react';
+import React, { useState } from 'react';
 import { computeDepositPayableInr } from '../data/constants.ts';
-import type { DepositRecord, DepositTier, SystemConfig, YoupiConfigPublic } from '../types/portal.ts';
-import { CheckIcon, CloseIcon, LockIcon, WalletIcon } from './Icons.tsx';
-
-const UpiPaymentBox = lazy(() =>
-  import('./UpiPaymentBox.tsx').then((m) => ({ default: m.UpiPaymentBox }))
-);
+import type { DepositRecord, DepositTier, RazorpayConfigPublic, SystemConfig } from '../types/portal.ts';
+import {
+  isRazorpayReady,
+  openRazorpayCheckout,
+  type RazorpayCheckoutSession,
+  type RazorpaySuccessResponse
+} from '../utils/razorpay.ts';
+import { CheckIcon, LockIcon, WalletIcon } from './Icons.tsx';
 
 interface WalletDepositSectionProps {
   title: string;
   balanceUsd?: number;
   tiers: DepositTier[];
   system: SystemConfig;
-  youpi?: YoupiConfigPublic;
+  razorpay?: RazorpayConfigPublic;
   deposits: DepositRecord[];
-  onSubmitDeposit: (payload: { tier: DepositTier; method: string; utr?: string }) => Promise<{ checkoutUrl?: string } | boolean>;
+  onSubmitDeposit: (payload: {
+    tier: DepositTier;
+    method: string;
+  }) => Promise<{ razorpay?: RazorpayCheckoutSession } | boolean>;
+  onVerifyDeposit: (payload: RazorpaySuccessResponse) => Promise<boolean>;
+  onSyncDeposit?: (razorpayOrderId: string) => Promise<boolean>;
   onNotify?: (kind: 'success' | 'error' | 'info', msg: string) => void;
 }
 
@@ -23,45 +30,41 @@ export const WalletDepositSection: React.FC<WalletDepositSectionProps> = ({
   balanceUsd,
   tiers,
   system,
-  youpi,
+  razorpay,
   deposits,
   onSubmitDeposit,
+  onVerifyDeposit,
+  onSyncDeposit,
   onNotify
 }) => {
   const [selectedTierId, setSelectedTierId] = useState(tiers[0]?.id ?? '');
-  const [paymentMethod, setPaymentMethod] = useState<'YOUPI_UPI' | 'UPI' | 'USDT (TRC20)'>(
-    youpi?.enabled ? 'YOUPI_UPI' : 'UPI'
-  );
-  const [checkoutOpen, setCheckoutOpen] = useState(false);
-  const [utr, setUtr] = useState('');
-  const [pendingYoupiUrl, setPendingYoupiUrl] = useState('');
   const [busy, setBusy] = useState(false);
+  const [syncingId, setSyncingId] = useState('');
 
   const selectedTier = tiers.find((t) => t.id === selectedTierId) ?? tiers[0];
   if (!selectedTier) return null;
 
   const payableInr = computeDepositPayableInr(selectedTier.payUsd, system.usdtToInrRate);
+  const rzpReady = isRazorpayReady(razorpay);
 
-  const handleConfirm = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handlePayWithRazorpay = async () => {
+    if (!rzpReady) {
+      onNotify?.('error', 'Razorpay payment gateway is not configured yet.');
+      return;
+    }
     setBusy(true);
     try {
-      const res = await onSubmitDeposit({
+      const created = await onSubmitDeposit({
         tier: selectedTier,
-        method: paymentMethod,
-        ...(paymentMethod !== 'YOUPI_UPI' ? { utr } : {})
+        method: 'RAZORPAY'
       });
-      if (paymentMethod === 'YOUPI_UPI') {
-        if (typeof res === 'object' && res && res.checkoutUrl) {
-          setPendingYoupiUrl(res.checkoutUrl);
-          setUtr('');
-          setCheckoutOpen(false);
-          window.open(res.checkoutUrl, '_blank', 'noopener,noreferrer');
-        }
-      } else if (res) {
-        setUtr('');
-        setCheckoutOpen(false);
+      if (typeof created !== 'object' || !created || !created.razorpay) {
+        return;
       }
+      const paymentResult = await openRazorpayCheckout(created.razorpay);
+      await onVerifyDeposit(paymentResult);
+    } catch (err) {
+      onNotify?.('error', err instanceof Error ? err.message : 'Razorpay payment did not complete');
     } finally {
       setBusy(false);
     }
@@ -120,51 +123,10 @@ export const WalletDepositSection: React.FC<WalletDepositSectionProps> = ({
           })}
         </div>
 
-        <div className="field-label" style={{ color: 'var(--ink)', textTransform: 'none', fontSize: 13 }}>
-          Payment Method
-        </div>
-
-        <div className="method-grid">
-          {youpi?.enabled && (
-            <button type="button" className={`method-card ${paymentMethod === 'YOUPI_UPI' ? 'is-selected' : ''}`} onClick={() => setPaymentMethod('YOUPI_UPI')}>
-              <div className="method-left">
-                <div className="method-icon">⚡</div>
-                <div>
-                  <div style={{ fontSize: 14, fontWeight: 700 }}>YouPI Instant UPI</div>
-                  <div style={{ fontSize: 12, color: 'var(--emerald-bright)' }} className="tabular">Auto QR (₹{system.usdtToInrRate}/$)</div>
-                </div>
-              </div>
-              <span className={`radio-ring ${paymentMethod === 'YOUPI_UPI' ? 'is-checked' : ''}`} />
-            </button>
-          )}
-
-          <button type="button" className={`method-card ${paymentMethod === 'UPI' ? 'is-selected' : ''}`} onClick={() => setPaymentMethod('UPI')}>
-            <div className="method-left">
-              <div className="method-icon">₹</div>
-              <div>
-                <div style={{ fontSize: 14, fontWeight: 700 }}>{youpi?.enabled ? 'UPI (Manual UTR)' : 'PhonePe / UPI QR'}</div>
-                <div style={{ fontSize: 12, color: 'var(--emerald-bright)' }} className="tabular">India (₹{system.usdtToInrRate}/$)</div>
-              </div>
-            </div>
-            <span className={`radio-ring ${paymentMethod === 'UPI' ? 'is-checked' : ''}`} />
-          </button>
-
-          <button type="button" className={`method-card ${paymentMethod === 'USDT (TRC20)' ? 'is-selected' : ''}`} onClick={() => setPaymentMethod('USDT (TRC20)')}>
-            <div className="method-left">
-              <div className="method-icon" style={{ color: 'var(--accent-strong)', background: 'var(--accent-soft)' }}>₮</div>
-              <div>
-                <div style={{ fontSize: 14, fontWeight: 700 }}>USDT (TRC20)</div>
-                <div style={{ fontSize: 12, color: 'var(--accent-strong)' }}>TRC20 Network</div>
-              </div>
-            </div>
-            <span className={`radio-ring ${paymentMethod === 'USDT (TRC20)' ? 'is-checked' : ''}`} />
-          </button>
-        </div>
-
         <div className="summary-box">
           <div className="summary-row">
-            <span className="label">You Pay:</span>
-            <span className="val tabular">${selectedTier.payUsd.toFixed(2)} USDT</span>
+            <span className="label">Payment Gateway:</span>
+            <span className="val" style={{ color: '#8ee0ff' }}>Razorpay (UPI · Cards · Wallets · NetBanking)</span>
           </div>
           <div className="summary-row">
             <span className="label">Wallet Credit:</span>
@@ -176,31 +138,22 @@ export const WalletDepositSection: React.FC<WalletDepositSectionProps> = ({
           </div>
         </div>
 
-        <button type="button" className="btn-emerald" onClick={() => setCheckoutOpen(true)}>
+        {!rzpReady && (
+          <div style={{ fontSize: 12, color: '#fda4af', marginBottom: 12 }}>
+            Razorpay is currently in standby. Ask the Owner to enable Razorpay credentials in Gateway Settings.
+          </div>
+        )}
+
+        <button
+          type="button"
+          className="btn-emerald"
+          disabled={busy || !rzpReady}
+          onClick={() => void handlePayWithRazorpay()}
+        >
           <LockIcon size={14} />
-          <span>PROCEED TO ADD CREDITS</span>
+          <span>{busy ? 'Opening Razorpay Checkout...' : `PAY ₹${payableInr.toFixed(0)} VIA RAZORPAY`}</span>
         </button>
       </div>
-
-      {pendingYoupiUrl && (
-        <div className="cyber-frame glow-edge" style={{ marginBottom: 16 }}>
-          <div className="page-split-head" style={{ marginBottom: 6 }}>
-            <strong style={{ fontSize: 13, color: '#49e6a8' }}>YouPI Checkout Session Ready</strong>
-            <button type="button" className="btn-ghost" onClick={() => setPendingYoupiUrl('')}>
-              Dismiss
-            </button>
-          </div>
-          <a
-            href={pendingYoupiUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="btn-emerald"
-            style={{ width: 'auto', height: 34, padding: '0 14px', fontSize: 12, textDecoration: 'none', display: 'inline-flex', alignItems: 'center' }}
-          >
-            Open YouPI Payment Link
-          </a>
-        </div>
-      )}
 
       <div className="cyber-frame">
         <div className="page-split-head" style={{ marginBottom: 12 }}>
@@ -210,7 +163,7 @@ export const WalletDepositSection: React.FC<WalletDepositSectionProps> = ({
 
         {deposits.length === 0 ? (
           <div style={{ textAlign: 'center', padding: '18px 8px', fontSize: 13, color: 'var(--ink-dim)' }}>
-            No credit deposits yet. Completed top-ups credit your wallet automatically.
+            No credit deposits yet. Completed Razorpay payments credit your wallet automatically.
           </div>
         ) : (
           <div className="data-list">
@@ -225,16 +178,23 @@ export const WalletDepositSection: React.FC<WalletDepositSectionProps> = ({
                   </div>
                 </div>
                 <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                  {d.status === 'PENDING' && d.checkoutUrl && (
-                    <a
-                      href={d.checkoutUrl}
-                      target="_blank"
-                      rel="noreferrer"
+                  {d.status === 'PENDING' && d.razorpayOrderId && onSyncDeposit && (
+                    <button
+                      type="button"
                       className="btn-ghost"
-                      style={{ height: 28, padding: '0 10px', fontSize: 11, textDecoration: 'none' }}
+                      style={{ height: 28, padding: '0 10px', fontSize: 11 }}
+                      disabled={syncingId === d.id}
+                      onClick={async () => {
+                        setSyncingId(d.id);
+                        try {
+                          await onSyncDeposit(d.razorpayOrderId!);
+                        } finally {
+                          setSyncingId('');
+                        }
+                      }}
                     >
-                      Resume Pay
-                    </a>
+                      {syncingId === d.id ? 'Checking...' : 'Verify Status'}
+                    </button>
                   )}
                   <span className={`status-pill ${d.status.toLowerCase()}`}>{d.status}</span>
                 </div>
@@ -243,73 +203,6 @@ export const WalletDepositSection: React.FC<WalletDepositSectionProps> = ({
           </div>
         )}
       </div>
-
-      {checkoutOpen && (
-        <div className="sheet-backdrop" onClick={() => setCheckoutOpen(false)} role="presentation">
-          <form
-            className="sheet-card"
-            style={{ background: '#0b111b', border: '1px solid var(--accent-border)', padding: 18 }}
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={handleConfirm}
-          >
-            <div className="drawer-head" style={{ marginBottom: 12 }}>
-              <strong style={{ fontFamily: 'var(--font-mono)', fontSize: 14 }}>{paymentMethod} CREDIT DEPOSIT</strong>
-              <button type="button" className="btn-ghost" style={{ height: 28, padding: '0 8px' }} onClick={() => setCheckoutOpen(false)}>
-                <CloseIcon size={14} />
-              </button>
-            </div>
-            <div className="summary-box">
-              {paymentMethod === 'USDT (TRC20)' && (
-                <div className="summary-row">
-                  <span className="label">TRC20 Address:</span>
-                  <span className="val mono-code" style={{ fontSize: 12 }}>{system.trc20Address || 'Not Configured'}</span>
-                </div>
-              )}
-              <div className="summary-row">
-                <span className="label">Pay:</span>
-                <span className="val amber tabular">{paymentMethod === 'USDT (TRC20)' ? `$${selectedTier.payUsd.toFixed(2)} USDT` : `₹${payableInr.toFixed(2)}`}</span>
-              </div>
-              <div className="summary-row">
-                <span className="label">Wallet Credit:</span>
-                <span className="val cyan tabular">+${selectedTier.creditUsd.toFixed(2)}</span>
-              </div>
-            </div>
-            {paymentMethod === 'UPI' && (
-              <Suspense fallback={<div className="upi-qr-shell" style={{ textAlign: 'center', fontSize: 12, color: 'var(--ink-muted)' }}>Preparing QR...</div>}>
-                <UpiPaymentBox
-                  upiId={system.upiId}
-                  payeeName={system.brandName || 'MONTAGE CORPORATION'}
-                  amountInr={payableInr}
-                  amountUsd={selectedTier.payUsd}
-                  itemTitle={`Wallet Credits · Pay $${selectedTier.payUsd} -> +$${selectedTier.creditUsd}`}
-                  onNotify={onNotify}
-                />
-              </Suspense>
-            )}
-            {paymentMethod !== 'YOUPI_UPI' ? (
-              <div className="field-group">
-                <label className="field-label">{paymentMethod === 'UPI' ? '12-Digit UTR / Reference ID' : 'TX Hash'}</label>
-                <input
-                  type="text"
-                  className="text-input mono-code"
-                  placeholder={paymentMethod === 'UPI' ? 'Paste UTR from PhonePe / GPay / Paytm' : 'Enter TRC20 TX hash'}
-                  value={utr}
-                  onChange={(e) => setUtr(e.target.value)}
-                  required
-                  minLength={4}
-                />
-              </div>
-            ) : (
-              <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginBottom: 14 }}>
-                Proceeding opens YouPI-PG Checkout to scan &amp; settle ₹{payableInr.toFixed(2)} directly.
-              </div>
-            )}
-            <button type="submit" className="btn-emerald" disabled={busy}>
-              {busy ? 'Submitting...' : paymentMethod === 'YOUPI_UPI' ? `Open YouPI Checkout (₹${payableInr.toFixed(0)})` : 'Submit Credit Deposit'}
-            </button>
-          </form>
-        </div>
-      )}
     </div>
   );
 };

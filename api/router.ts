@@ -9,7 +9,7 @@ import { POST as buyerPublicPost } from './_routes/buyer/public.js';
 import { POST as depositsPost } from './_routes/deposits.js';
 import { POST as keysActionPost } from './_routes/keys/action.js';
 import { POST as keysGeneratePost } from './_routes/keys/generate.js';
-import { POST as youpiWebhookPost } from './_routes/payments/youpi-webhook.js';
+import { POST as razorpayWebhookPost } from './_routes/payments/razorpay-webhook.js';
 import { POST as portalSettingsPost } from './_routes/portal/settings.js';
 import { GET as portalPublicGet } from './_routes/portal/public.js';
 import { GET as portalStateGet } from './_routes/portal/state.js';
@@ -35,7 +35,7 @@ const POST_ROUTES = new Map<string, RouteHandler>([
   ['accounts/manage', accountsManagePost],
   ['admin/action', adminActionPost],
   ['buyer/public', buyerPublicPost],
-  ['payments/youpi-webhook', youpiWebhookPost]
+  ['payments/razorpay-webhook', razorpayWebhookPost]
 ]);
 
 function resolveRouteKey(request: Request): string {

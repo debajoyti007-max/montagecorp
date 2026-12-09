@@ -1,5 +1,6 @@
 import { submitDepositRequest } from '../_lib/depositHelper.js';
-import { errorResponse, readJsonBody, resolveSessionAccount } from '../_lib/supabase.js';
+import { verifyAndFulfillRazorpayPayment } from '../_lib/razorpayFulfill.js';
+import { errorResponse, HttpError, jsonResponse, readJsonBody, resolveSessionAccount } from '../_lib/supabase.js';
 
 export async function POST(request: Request): Promise<Response> {
   try {
@@ -13,21 +14,38 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     const body = await readJsonBody<{
+      action?: 'create' | 'verify_razorpay' | 'sync_razorpay';
       tier?: unknown;
       method?: string;
-      utr?: string;
+      razorpay_order_id?: string;
+      razorpay_payment_id?: string;
+      razorpay_signature?: string;
+      razorpayOrderId?: string;
     }>(request);
 
+    if (body.action === 'verify_razorpay' || body.action === 'sync_razorpay') {
+      const orderId = (body.razorpay_order_id || body.razorpayOrderId || '').trim();
+      const res = await verifyAndFulfillRazorpayPayment({
+        razorpayOrderId: orderId,
+        razorpayPaymentId: body.razorpay_payment_id,
+        signature: body.razorpay_signature,
+        verifyMode: body.action === 'verify_razorpay' ? 'checkout' : 'sync',
+        actorUsername: actor.username,
+        actorRole: actor.role
+      });
+      return jsonResponse({ success: true, ...res });
+    }
+
     return submitDepositRequest({
-      request,
       actor,
       tierInput: body.tier,
-      methodRaw: typeof body.method === 'string' ? body.method.trim() : 'UPI',
-      utrRaw: typeof body.utr === 'string' ? body.utr : '',
+      methodRaw: typeof body.method === 'string' ? body.method.trim() : 'RAZORPAY',
       metadataKind: 'seller_deposit'
     });
   } catch (err) {
-    console.error('POST /api/deposits error:', err);
-    return errorResponse(err instanceof Error ? err.message : 'Failed to submit deposit.', 500);
+    if (!(err instanceof HttpError) || err.status >= 500) {
+      console.error('POST /api/deposits error:', err);
+    }
+    return errorResponse(err instanceof Error ? err.message : 'Failed to submit deposit.', err instanceof HttpError ? err.status : 500);
   }
 }

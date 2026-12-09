@@ -10,10 +10,11 @@ import type {
   LicenseKeyRecord,
   NavPage,
   ProductItem,
+  RazorpayConfigPublic,
   ShopBotConfig,
-  SystemConfig,
-  YoupiConfigPublic
+  SystemConfig
 } from '../types/portal.ts';
+import type { RazorpayCheckoutSession, RazorpaySuccessResponse } from '../utils/razorpay.ts';
 import { CreateAccountModal } from '../components/CreateAccountModal.tsx';
 
 import {
@@ -380,18 +381,22 @@ export const KeyGeneratorView: React.FC<{
 export const AddBalanceView: React.FC<{
   tiers: DepositTier[];
   system: SystemConfig;
-  youpi?: YoupiConfigPublic;
+  razorpay?: RazorpayConfigPublic;
   deposits: DepositRecord[];
-  onSubmitDeposit: (payload: { tier: DepositTier; method: string; utr?: string }) => Promise<{ checkoutUrl?: string } | boolean>;
+  onSubmitDeposit: (payload: { tier: DepositTier; method: string }) => Promise<{ razorpay?: RazorpayCheckoutSession } | boolean>;
+  onVerifyDeposit: (payload: RazorpaySuccessResponse) => Promise<boolean>;
+  onSyncDeposit?: (razorpayOrderId: string) => Promise<boolean>;
   onNotify?: (kind: 'success' | 'error' | 'info', msg: string) => void;
-}> = ({ tiers, system, youpi, deposits, onSubmitDeposit, onNotify }) => (
+}> = ({ tiers, system, razorpay, deposits, onSubmitDeposit, onVerifyDeposit, onSyncDeposit, onNotify }) => (
   <WalletDepositSection
     title="ADD BALANCE"
     tiers={tiers}
     system={system}
-    youpi={youpi}
+    razorpay={razorpay}
     deposits={deposits}
     onSubmitDeposit={onSubmitDeposit}
+    onVerifyDeposit={onVerifyDeposit}
+    onSyncDeposit={onSyncDeposit}
     onNotify={onNotify}
   />
 );

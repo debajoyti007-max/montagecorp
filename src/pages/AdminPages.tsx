@@ -9,13 +9,12 @@ import type {
   LicenseKeyRecord,
   NavPage,
   ProductItem,
+  RazorpayConfigPublic,
   SupplierConfigPublic,
-  SystemConfig,
-  YoupiConfigPublic
+  SystemConfig
 } from '../types/portal.ts';
 import { CreateAccountModal } from '../components/CreateAccountModal.tsx';
 import { CloseIcon, CodeIcon, GridIcon, HistoryIcon, KeyIcon, PlusIcon, UsersIcon } from '../components/Icons.tsx';
-import { UpiPaymentBox } from '../components/UpiPaymentBox.tsx';
 
 export const AdminOverviewView: React.FC<{
   accounts: AccountRecord[];
@@ -811,9 +810,6 @@ export const AdminDepositsView: React.FC<{
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                   <strong className="mono-code">{o.id}</strong>
                   <span className={`status-pill ${o.status.toLowerCase()}`}>{o.status}</span>
-                  {o.youpiStatus && (
-                    <span className="rate-pill" style={{ fontSize: 10 }}>YouPI: {o.youpiStatus}</span>
-                  )}
                   {o.status === 'COMPLETED' && (
                     <span className="mono-code" style={{ fontSize: 11, color: '#8ee0ff' }}>{o.key}</span>
                   )}
@@ -909,38 +905,31 @@ export const AdminKeysView: React.FC<{
 export const AdminSettingsView: React.FC<{
   system: SystemConfig;
   supplier?: SupplierConfigPublic;
-  youpi?: YoupiConfigPublic;
+  razorpay?: RazorpayConfigPublic;
   isRootOwner: boolean;
   onSaveSystem: (next: Partial<SystemConfig>) => Promise<void>;
   onSaveSupplier: (next: { apiUrl?: string; apiToken?: string; defaultMarkupPercent?: number }) => Promise<void>;
-  onSaveYoupi: (next: {
+  onSaveRazorpay: (next: {
     enabled?: boolean;
-    apiUrl?: string;
-    merchantId?: string;
-    merchantKey?: string;
+    keyId?: string;
+    keySecret?: string;
     webhookSecret?: string;
-    paymentMethod?: 'UPI' | 'MANUAL_UPI';
-    autoFulfillOnObserved?: boolean;
   }) => Promise<void>;
-  onNotify?: (kind: 'success' | 'error' | 'info', msg: string) => void;
-}> = ({ system, supplier, youpi, isRootOwner, onSaveSystem, onSaveSupplier, onSaveYoupi, onNotify }) => {
+}> = ({ system, supplier, razorpay, isRootOwner, onSaveSystem, onSaveSupplier, onSaveRazorpay }) => {
   const [form, setForm] = useState(system);
   const [supUrl, setSupUrl] = useState(supplier?.apiUrl || 'https://sellerdashboard.store/api/v1');
   const [supToken, setSupToken] = useState('');
   const [supMarkup, setSupMarkup] = useState(String(supplier?.defaultMarkupPercent ?? 0));
 
-  const [youpiEnabled, setYoupiEnabled] = useState(youpi?.enabled ?? false);
-  const [youpiUrl, setYoupiUrl] = useState(youpi?.apiUrl || 'http://localhost:6100');
-  const [youpiMerchantId, setYoupiMerchantId] = useState(youpi?.merchantId || '');
-  const [youpiKey, setYoupiKey] = useState('');
-  const [youpiSecret, setYoupiSecret] = useState('');
-  const [youpiMethod, setYoupiMethod] = useState<'UPI' | 'MANUAL_UPI'>(youpi?.paymentMethod || 'UPI');
-  const [youpiAutoObserved, setYoupiAutoObserved] = useState(youpi?.autoFulfillOnObserved ?? false);
+  const [rzpEnabled, setRzpEnabled] = useState(razorpay?.enabled ?? false);
+  const [rzpKeyId, setRzpKeyId] = useState(razorpay?.keyId || '');
+  const [rzpKeySecret, setRzpKeySecret] = useState('');
+  const [rzpWebhookSecret, setRzpWebhookSecret] = useState('');
 
   const webhookEndpoint =
     typeof window !== 'undefined' && !window.location.hostname.includes('-montage-crp.vercel.app')
-      ? `${window.location.origin}/api/payments/youpi-webhook`
-      : 'https://montage-corporation.vercel.app/api/payments/youpi-webhook';
+      ? `${window.location.origin}/api/payments/razorpay-webhook`
+      : 'https://montage-corporation.vercel.app/api/payments/razorpay-webhook';
 
   useEffect(() => {
     setForm(system);
@@ -953,13 +942,10 @@ export const AdminSettingsView: React.FC<{
   }, [supplier]);
 
   useEffect(() => {
-    if (!youpi) return;
-    setYoupiEnabled(youpi.enabled);
-    if (youpi.apiUrl) setYoupiUrl(youpi.apiUrl);
-    if (youpi.merchantId) setYoupiMerchantId(youpi.merchantId);
-    setYoupiMethod(youpi.paymentMethod);
-    setYoupiAutoObserved(youpi.autoFulfillOnObserved);
-  }, [youpi]);
+    if (!razorpay) return;
+    setRzpEnabled(razorpay.enabled);
+    if (razorpay.keyId) setRzpKeyId(razorpay.keyId);
+  }, [razorpay]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -976,19 +962,16 @@ export const AdminSettingsView: React.FC<{
     setSupToken('');
   };
 
-  const handleSaveYoupi = async (e: React.FormEvent) => {
+  const handleSaveRazorpay = async (e: React.FormEvent) => {
     e.preventDefault();
-    await onSaveYoupi({
-      enabled: youpiEnabled,
-      apiUrl: youpiUrl,
-      merchantId: youpiMerchantId,
-      ...(youpiKey.trim() ? { merchantKey: youpiKey.trim() } : {}),
-      ...(youpiSecret.trim() ? { webhookSecret: youpiSecret.trim() } : {}),
-      paymentMethod: youpiMethod,
-      autoFulfillOnObserved: youpiAutoObserved
+    await onSaveRazorpay({
+      enabled: rzpEnabled,
+      keyId: rzpKeyId.trim(),
+      ...(rzpKeySecret.trim() ? { keySecret: rzpKeySecret.trim() } : {}),
+      ...(rzpWebhookSecret.trim() ? { webhookSecret: rzpWebhookSecret.trim() } : {})
     });
-    setYoupiKey('');
-    setYoupiSecret('');
+    setRzpKeySecret('');
+    setRzpWebhookSecret('');
   };
 
   return (
@@ -996,7 +979,7 @@ export const AdminSettingsView: React.FC<{
       <div className="page-split-head">
         <h1 className="page-split-title">
           <CodeIcon size={18} />
-          <span>GATEWAY, SUPPLIER &amp; YOUPI-PG</span>
+          <span>GATEWAY, SUPPLIER &amp; RAZORPAY</span>
         </h1>
       </div>
 
@@ -1007,7 +990,7 @@ export const AdminSettingsView: React.FC<{
       )}
 
       <form className="cyber-frame" style={{ marginBottom: 16 }} onSubmit={handleSave}>
-        <strong style={{ fontSize: 13, display: 'block', marginBottom: 12 }}>Payment Gateway &amp; Portal Controls</strong>
+        <strong style={{ fontSize: 13, display: 'block', marginBottom: 12 }}>Portal Conversion &amp; Access Controls</strong>
         <div className="field-group">
           <label className="field-label">USDT TO INR RATE (₹)</label>
           <input
@@ -1016,32 +999,6 @@ export const AdminSettingsView: React.FC<{
             disabled={!isRootOwner}
             value={form.usdtToInrRate}
             onChange={(e) => setForm((p) => ({ ...p, usdtToInrRate: Number(e.target.value) || 90 }))}
-          />
-        </div>
-        <div className="field-group">
-          <label className="field-label">UPI ID</label>
-          <input
-            className="text-input mono-code"
-            disabled={!isRootOwner}
-            value={form.upiId}
-            onChange={(e) => setForm((p) => ({ ...p, upiId: e.target.value }))}
-          />
-        </div>
-        <UpiPaymentBox
-          compact
-          upiId={form.upiId}
-          payeeName={form.brandName || 'MONTAGE CORPORATION'}
-          amountInr={null}
-          itemTitle="Active UPI Stand Preview (Dynamic per Item at Checkout)"
-          onNotify={onNotify}
-        />
-        <div className="field-group">
-          <label className="field-label">USDT TRC20 ADDRESS</label>
-          <input
-            className="text-input mono-code"
-            disabled={!isRootOwner}
-            value={form.trc20Address}
-            onChange={(e) => setForm((p) => ({ ...p, trc20Address: e.target.value }))}
           />
         </div>
         <div className="perm-grid" style={{ marginBottom: 14 }}>
@@ -1064,7 +1021,7 @@ export const AdminSettingsView: React.FC<{
             <span>Maintenance Mode</span>
           </label>
         </div>
-        {isRootOwner && <button type="submit" className="btn-primary">Save Gateway Settings</button>}
+        {isRootOwner && <button type="submit" className="btn-primary">Save Portal Settings</button>}
       </form>
 
       {isRootOwner && (
@@ -1111,51 +1068,38 @@ export const AdminSettingsView: React.FC<{
             <button type="submit" className="btn-emerald">Save Supplier Config</button>
           </form>
 
-          <form className="cyber-frame glow-edge" onSubmit={handleSaveYoupi}>
+          <form className="cyber-frame glow-edge" onSubmit={handleSaveRazorpay}>
             <div className="page-split-head" style={{ marginBottom: 12 }}>
-              <strong style={{ fontSize: 13 }}>YouPI-PG Automated UPI Gateway</strong>
-              <span className={`status-pill ${youpiEnabled && youpi?.hasMerchantKey ? 'active' : 'suspended'}`}>
-                {youpiEnabled && youpi?.hasMerchantKey ? 'Enabled' : 'Standby'}
+              <strong style={{ fontSize: 13 }}>Razorpay Standard Checkout Gateway</strong>
+              <span className={`status-pill ${rzpEnabled && razorpay?.hasKeySecret ? 'active' : 'suspended'}`}>
+                {rzpEnabled && razorpay?.hasKeySecret ? 'Enabled' : 'Standby'}
               </span>
             </div>
             <div className="summary-box" style={{ marginBottom: 12 }}>
               <div className="summary-row">
-                <span className="label">Montage Webhook URL</span>
+                <span className="label">Razorpay Webhook URL</span>
                 <span className="val mono-code" style={{ fontSize: 11 }}>{webhookEndpoint}</span>
               </div>
             </div>
-            <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginBottom: 12 }}>
-              Built-in per-item UPI QR (`{form.upiId || 'UPI'}`) is active automatically. Enable YouPI-PG below only when pointing to a reachable HTTPS YouPI Payment API URL.
-            </div>
             <div className="field-group">
-              <label className="field-label">YOUPI-PG PAYMENT API URL</label>
-              <input
-                type="url"
-                className="text-input mono-code"
-                placeholder="https://pay.yourdomain.com or http://localhost:6100"
-                value={youpiUrl}
-                onChange={(e) => setYoupiUrl(e.target.value)}
-              />
-            </div>
-            <div className="field-group">
-              <label className="field-label">MERCHANT ID (X-Merchant-Id)</label>
+              <label className="field-label">RAZORPAY KEY ID (rzp_test_... / rzp_live_...)</label>
               <input
                 type="text"
                 className="text-input mono-code"
-                placeholder="Merchant UUID from YouPI Admin"
-                value={youpiMerchantId}
-                onChange={(e) => setYoupiMerchantId(e.target.value)}
+                placeholder="rzp_test_... or rzp_live_..."
+                value={rzpKeyId}
+                onChange={(e) => setRzpKeyId(e.target.value)}
               />
             </div>
             <div className="grid-2">
               <div className="field-group">
-                <label className="field-label">MERCHANT API KEY (X-Merchant-Key)</label>
+                <label className="field-label">KEY SECRET (AES-256 ENCRYPTED)</label>
                 <input
                   type="password"
                   className="text-input mono-code"
-                  placeholder={youpi?.hasMerchantKey ? `Configured (${youpi.maskedMerchantKey})` : 'Enter YouPI Merchant Key'}
-                  value={youpiKey}
-                  onChange={(e) => setYoupiKey(e.target.value)}
+                  placeholder={razorpay?.hasKeySecret ? `Configured (${razorpay.maskedKeySecret}) — enter to rotate` : 'Enter Razorpay Key Secret'}
+                  value={rzpKeySecret}
+                  onChange={(e) => setRzpKeySecret(e.target.value)}
                 />
               </div>
               <div className="field-group">
@@ -1163,34 +1107,19 @@ export const AdminSettingsView: React.FC<{
                 <input
                   type="password"
                   className="text-input mono-code"
-                  placeholder={youpi?.hasWebhookSecret ? `Configured (${youpi.maskedWebhookSecret})` : 'Enter YouPI Webhook Secret'}
-                  value={youpiSecret}
-                  onChange={(e) => setYoupiSecret(e.target.value)}
+                  placeholder={razorpay?.hasWebhookSecret ? `Configured (${razorpay.maskedWebhookSecret})` : 'Optional Razorpay Webhook Secret'}
+                  value={rzpWebhookSecret}
+                  onChange={(e) => setRzpWebhookSecret(e.target.value)}
                 />
               </div>
             </div>
-            <div className="field-group">
-              <label className="field-label">CHECKOUT MODE</label>
-              <select
-                className="text-input"
-                value={youpiMethod}
-                onChange={(e) => setYoupiMethod(e.target.value as 'UPI' | 'MANUAL_UPI')}
-              >
-                <option value="UPI">UPI (Dynamic QR + Observer Pipeline)</option>
-                <option value="MANUAL_UPI">MANUAL_UPI (QR + Customer UTR Claim)</option>
-              </select>
-            </div>
             <div className="perm-grid" style={{ marginBottom: 14 }}>
-              <label className={`perm-tile ${youpiEnabled ? 'is-checked' : ''}`}>
-                <input type="checkbox" checked={youpiEnabled} onChange={(e) => setYoupiEnabled(e.target.checked)} />
-                <span>Enable YouPI Checkout</span>
-              </label>
-              <label className={`perm-tile ${youpiAutoObserved ? 'is-checked' : ''}`}>
-                <input type="checkbox" checked={youpiAutoObserved} onChange={(e) => setYoupiAutoObserved(e.target.checked)} />
-                <span>Auto-Fulfill on OBSERVED_SUCCESS</span>
+              <label className={`perm-tile ${rzpEnabled ? 'is-checked' : ''}`}>
+                <input type="checkbox" checked={rzpEnabled} onChange={(e) => setRzpEnabled(e.target.checked)} />
+                <span>Enable Razorpay Checkout</span>
               </label>
             </div>
-            <button type="submit" className="btn-primary">Save YouPI-PG Config</button>
+            <button type="submit" className="btn-primary">Save Razorpay Config</button>
           </form>
         </>
       )}

@@ -29,7 +29,7 @@ async function resolveOwnerUsername(fallbackActor: string): Promise<string> {
   const owners = await sbFetch<{ username: string }[]>(
     '/rest/v1/montage_accounts?role=eq.owner&select=username&limit=1'
   );
-  return Array.isArray(owners) && owners[0]?.username ? owners[0].username : 'youpi_gateway';
+  return Array.isArray(owners) && owners[0]?.username ? owners[0].username : 'razorpay_gateway';
 }
 
 /**

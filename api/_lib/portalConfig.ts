@@ -45,16 +45,13 @@ export interface SupplierConfigPublic {
   lastSyncedAt: string;
 }
 
-export interface YoupiConfigPublic {
+export interface RazorpayConfigPublic {
   enabled: boolean;
-  apiUrl: string;
-  merchantId: string;
-  hasMerchantKey: boolean;
-  maskedMerchantKey: string;
+  keyId: string;
+  hasKeySecret: boolean;
+  maskedKeySecret: string;
   hasWebhookSecret: boolean;
   maskedWebhookSecret: string;
-  paymentMethod: 'UPI' | 'MANUAL_UPI';
-  autoFulfillOnObserved: boolean;
 }
 
 export interface DepositTier {
@@ -78,8 +75,6 @@ export interface ShopBotConfig {
 export interface SystemConfig {
   brandName: string;
   apiBaseUrl: string;
-  upiId: string;
-  trc20Address: string;
   usdtToInrRate: number;
   allowBuyerSelfHwidReset: boolean;
   maintenanceMode: boolean;
@@ -98,10 +93,7 @@ export interface BuyerOrderRecord {
   amountInr: number;
   method: string;
   paymentRef?: string;
-  youpiPaymentId?: string;
-  youpiStatus?: string;
-  settlementState?: string;
-  checkoutUrl?: string;
+  razorpayOrderId?: string;
   status: 'PENDING' | 'COMPLETED' | 'REJECTED';
   createdAt: string;
 }
@@ -118,11 +110,6 @@ export const DEPOSIT_TIERS: DepositTier[] = [
   { id: 'tier-25', payUsd: 25, creditUsd: 77, bonusBadge: '+200%' }
 ];
 
-export function isValidUpiVpa(vpa: string): boolean {
-  if (!vpa || typeof vpa !== 'string') return false;
-  return /^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z0-9.\-_]{2,64}$/.test(vpa.trim());
-}
-
 export const BUYER_DEPOSIT_TIERS: DepositTier[] = [
   { id: 'buyer-tier-1', payUsd: 1, creditUsd: 1, bonusBadge: '1:1 WALLET' },
   { id: 'buyer-tier-2', payUsd: 2, creditUsd: 2, bonusBadge: '1:1 WALLET' },
@@ -135,8 +122,6 @@ export const BUYER_DEPOSIT_TIERS: DepositTier[] = [
 export const DEFAULT_SYSTEM_CONFIG: SystemConfig = {
   brandName: 'MONTAGE CORPORATION',
   apiBaseUrl: '',
-  upiId: '8170859653-2@ybl',
-  trc20Address: '',
   usdtToInrRate: 90,
   allowBuyerSelfHwidReset: true,
   maintenanceMode: false

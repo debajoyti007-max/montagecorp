@@ -53,8 +53,6 @@ const EMPTY_BOOTSTRAP: PortalBootstrapPayload = {
   system: {
     brandName: 'MONTAGE CORPORATION',
     apiBaseUrl: '',
-    upiId: '',
-    trc20Address: '',
     usdtToInrRate: 90,
     allowBuyerSelfHwidReset: true,
     maintenanceMode: false
@@ -69,7 +67,7 @@ function buildInitialBootstrap(): PortalBootstrapPayload {
     ...EMPTY_BOOTSTRAP,
     products: Array.isArray(cached.products) ? cached.products : [],
     system: cached.system ? { ...EMPTY_BOOTSTRAP.system, ...cached.system } : EMPTY_BOOTSTRAP.system,
-    youpi: cached.youpi ?? EMPTY_BOOTSTRAP.youpi,
+    razorpay: cached.razorpay ?? EMPTY_BOOTSTRAP.razorpay,
     depositTiers: Array.isArray(cached.depositTiers) && cached.depositTiers.length > 0 ? cached.depositTiers : DEPOSIT_TIERS
   };
 }
@@ -145,39 +143,6 @@ export const App: React.FC = () => {
   useEffect(() => {
     void refreshPortal(false);
   }, [refreshPortal]);
-
-  // Handle YouPI-PG return redirect (?youpi_order=..., ?youpi_deposit=..., or ?youpi_buyer_deposit=...)
-  useEffect(() => {
-    if (loading || !data.user) return;
-    const params = new URLSearchParams(window.location.search);
-    const youpiOrder = params.get('youpi_order');
-    const youpiDep = params.get('youpi_deposit');
-    const youpiBuyerDep = params.get('youpi_buyer_deposit');
-    if (youpiOrder) {
-      window.history.replaceState({}, '', window.location.pathname);
-      void portalApi
-        .syncYoupiOrder(youpiOrder)
-        .then(async () => {
-          await refreshPortal(true, true);
-          setRoleView('buyer');
-          setActivePage('buyer-orders');
-          notify('info', `Checked YouPI status for ${youpiOrder}`);
-        })
-        .catch(() => {});
-    } else if (youpiBuyerDep) {
-      window.history.replaceState({}, '', window.location.pathname);
-      void refreshPortal(true, true);
-      setRoleView('buyer');
-      setActivePage('buyer-wallet');
-      notify('info', `Returned from YouPI credit deposit ${youpiBuyerDep}`);
-    } else if (youpiDep) {
-      window.history.replaceState({}, '', window.location.pathname);
-      void refreshPortal(true, true);
-      setRoleView('reseller');
-      setActivePage('add-balance');
-      notify('info', `Returned from YouPI deposit ${youpiDep}`);
-    }
-  }, [loading, data.user, refreshPortal, notify]);
 
   const openLoginWithIntent = useCallback((intent?: PendingPurchaseIntent) => {
     if (intent) setPendingPurchase(intent);
@@ -444,7 +409,7 @@ export const App: React.FC = () => {
           <BuyerStoreView
             products={data.products}
             system={data.system}
-            youpi={data.youpi}
+            razorpay={data.razorpay}
             isAuthenticated={hasSession}
             loading={loading}
             userEmail={currentUser?.email}
@@ -468,18 +433,28 @@ export const App: React.FC = () => {
                     ? { user: { ...prev.user, balanceUsd: res.remainingBalanceUsd } }
                     : {})
                 }));
-                void refreshPortal(true, true);
-                notify(
-                  'success',
-                  res.checkoutUrl
-                    ? 'Redirecting to YouPI Payment...'
-                    : res.order.status === 'COMPLETED'
-                      ? 'Key delivered from Wallet Credits'
-                      : 'Order submitted'
-                );
+                if (res.order.status === 'COMPLETED') {
+                  void refreshPortal(true, true);
+                  notify('success', 'Key delivered from Wallet Credits');
+                }
                 return res;
               } catch (err) {
                 notify('error', err instanceof Error ? err.message : 'Order failed');
+                return null;
+              }
+            }}
+            onVerifyRazorpay={async (paymentResult) => {
+              try {
+                const verified = await portalApi.verifyBuyerRazorpay(paymentResult);
+                await refreshPortal(true, true);
+                if (verified.fulfilled && verified.order) {
+                  notify('success', 'Razorpay payment verified — key issued!');
+                  return verified.order;
+                }
+                notify('info', 'Payment submitted; checking confirmation.');
+                return null;
+              } catch (err) {
+                notify('error', err instanceof Error ? err.message : 'Razorpay verification failed');
                 return null;
               }
             }}
@@ -500,7 +475,7 @@ export const App: React.FC = () => {
                   : DEPOSIT_TIERS
             }
             system={data.system}
-            youpi={data.youpi}
+            razorpay={data.razorpay}
             deposits={data.deposits}
             canAddCredits={
               currentUser.role === 'owner' ||
@@ -511,11 +486,31 @@ export const App: React.FC = () => {
             onSubmitDeposit={async (payload) => {
               try {
                 const res = await portalApi.submitBuyerDeposit(payload);
-                await refreshPortal(true, true);
-                notify('success', res.checkoutUrl ? 'Opening YouPI Checkout...' : 'Credit deposit submitted');
-                return res.checkoutUrl ? { checkoutUrl: res.checkoutUrl } : true;
+                return res.razorpay ? { razorpay: res.razorpay } : true;
               } catch (err) {
-                notify('error', err instanceof Error ? err.message : 'Deposit failed');
+                notify('error', err instanceof Error ? err.message : 'Deposit initialization failed');
+                return false;
+              }
+            }}
+            onVerifyDeposit={async (paymentResult) => {
+              try {
+                const verified = await portalApi.verifyBuyerRazorpay(paymentResult);
+                await refreshPortal(true, true);
+                notify('success', verified.fulfilled ? 'Razorpay credits added to wallet!' : 'Payment submitted');
+                return verified.fulfilled;
+              } catch (err) {
+                notify('error', err instanceof Error ? err.message : 'Razorpay verification failed');
+                return false;
+              }
+            }}
+            onSyncDeposit={async (razorpayOrderId) => {
+              try {
+                const synced = await portalApi.syncBuyerRazorpay({ razorpayOrderId });
+                await refreshPortal(true, true);
+                notify(synced.fulfilled ? 'success' : 'info', synced.fulfilled ? 'Wallet credited from Razorpay!' : 'Payment still pending on Razorpay');
+                return synced.fulfilled;
+              } catch (err) {
+                notify('error', err instanceof Error ? err.message : 'Status check failed');
                 return false;
               }
             }}
@@ -548,11 +543,11 @@ export const App: React.FC = () => {
           <BuyerOrdersView
             orders={data.buyerOrders}
             products={data.products}
-            onSyncYoupiOrder={async (orderId) => {
+            onSyncRazorpayOrder={async (orderId) => {
               try {
-                await portalApi.syncYoupiOrder(orderId);
-                await refreshPortal();
-                notify('success', 'Payment status refreshed');
+                const res = await portalApi.syncBuyerRazorpay({ orderId });
+                await refreshPortal(true, true);
+                notify(res.fulfilled ? 'success' : 'info', res.fulfilled ? 'Payment verified & key delivered!' : 'Payment still pending on Razorpay');
               } catch (err) {
                 notify('error', err instanceof Error ? err.message : 'Status check failed');
               }
@@ -608,16 +603,36 @@ export const App: React.FC = () => {
           <AddBalanceView
             tiers={data.depositTiers}
             system={data.system}
-            youpi={data.youpi}
+            razorpay={data.razorpay}
             deposits={data.deposits}
             onSubmitDeposit={async (payload) => {
               try {
                 const res = await portalApi.submitDeposit(payload);
-                await refreshPortal();
-                notify('success', res.checkoutUrl ? 'Opening YouPI Checkout...' : 'Deposit submitted');
-                return res.checkoutUrl ? { checkoutUrl: res.checkoutUrl } : true;
+                return res.razorpay ? { razorpay: res.razorpay } : true;
               } catch (err) {
                 notify('error', err instanceof Error ? err.message : 'Deposit failed');
+                return false;
+              }
+            }}
+            onVerifyDeposit={async (paymentResult) => {
+              try {
+                const verified = await portalApi.verifyDepositRazorpay(paymentResult);
+                await refreshPortal(true, true);
+                notify('success', verified.fulfilled ? 'Razorpay credits added to wallet!' : 'Deposit submitted');
+                return verified.fulfilled;
+              } catch (err) {
+                notify('error', err instanceof Error ? err.message : 'Razorpay verification failed');
+                return false;
+              }
+            }}
+            onSyncDeposit={async (razorpayOrderId) => {
+              try {
+                const synced = await portalApi.syncDepositRazorpay(razorpayOrderId);
+                await refreshPortal(true, true);
+                notify(synced.fulfilled ? 'success' : 'info', synced.fulfilled ? 'Wallet credited from Razorpay!' : 'Payment still pending');
+                return synced.fulfilled;
+              } catch (err) {
+                notify('error', err instanceof Error ? err.message : 'Status check failed');
                 return false;
               }
             }}
@@ -886,13 +901,13 @@ export const App: React.FC = () => {
               <AdminSettingsView
                 system={data.system}
                 supplier={data.supplier}
-                youpi={data.youpi}
+                razorpay={data.razorpay}
                 isRootOwner={currentUser.role === 'owner'}
                 onSaveSystem={async (next) => {
                   try {
                     await portalApi.saveSystemConfig(next);
                     await refreshPortal(true, true);
-                    notify('success', 'Gateway settings saved');
+                    notify('success', 'Portal settings saved');
                   } catch (err) {
                     notify('error', err instanceof Error ? err.message : 'Failed');
                   }
@@ -906,16 +921,15 @@ export const App: React.FC = () => {
                     notify('error', err instanceof Error ? err.message : 'Failed');
                   }
                 }}
-                onSaveYoupi={async (next) => {
+                onSaveRazorpay={async (next) => {
                   try {
-                    await portalApi.saveYoupiConfig(next);
+                    await portalApi.saveRazorpayConfig(next);
                     await refreshPortal(true, true);
-                    notify('success', 'YouPI-PG gateway settings saved');
+                    notify('success', 'Razorpay gateway settings saved');
                   } catch (err) {
                     notify('error', err instanceof Error ? err.message : 'Failed');
                   }
                 }}
-                onNotify={notify}
               />
             )}
           </>

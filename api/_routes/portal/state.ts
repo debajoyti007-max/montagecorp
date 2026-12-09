@@ -77,9 +77,6 @@ interface DbBuyerOrderRow {
   amount_inr: number | string;
   method: string;
   payment_ref?: string;
-  youpi_payment_id?: string;
-  youpi_status?: string;
-  settlement_state?: string;
   status: string;
   license_key: string;
   created_at: string;
@@ -96,7 +93,7 @@ export async function GET(request: Request): Promise<Response> {
       buildPublicPortalPayload(origin, fresh)
     ]);
 
-    const { products, hydratedSystem, youpiSettings, safeYoupiPublic, publicBody } = pub;
+    const { products, hydratedSystem, razorpaySettings, safeRazorpayPublic, publicBody } = pub;
 
     if (!actor) {
       return jsonResponse(publicBody);
@@ -109,7 +106,7 @@ export async function GET(request: Request): Promise<Response> {
 
       const [buyerRows, buyerDepRows] = await Promise.all([
         sbFetch<DbBuyerOrderRow[]>(
-          `/rest/v1/montage_buyer_orders?buyer_username=ilike.${encBuyer}&select=id,buyer_username,buyer_email,product_name,plan_slot,amount_usd,amount_inr,method,youpi_payment_id,youpi_status,settlement_state,status,license_key,created_at&order=created_at.desc&limit=300`
+          `/rest/v1/montage_buyer_orders?buyer_username=ilike.${encBuyer}&select=id,buyer_username,buyer_email,product_name,plan_slot,amount_usd,amount_inr,method,payment_ref,status,license_key,created_at&order=created_at.desc&limit=300`
         ),
         canUseDeposits
           ? sbFetch<DbDepositRow[]>(
@@ -118,38 +115,16 @@ export async function GET(request: Request): Promise<Response> {
           : Promise.resolve([])
       ]);
 
-      const pendingCheckoutKeys = [
-        ...(buyerRows ?? [])
-          .filter((o) => o.status === 'PENDING' && o.youpi_payment_id)
-          .map((o) => `youpi_checkout:${o.id}`),
-        ...(buyerDepRows ?? [])
-          .filter((d) => d.status === 'PENDING' && d.payment_id.startsWith('MC_DEP_'))
-          .map((d) => `youpi_checkout:${d.payment_id}`)
-      ];
-
       const ownedKeys = (buyerRows ?? [])
         .filter((o) => o.status === 'COMPLETED' && o.license_key && o.license_key !== 'PENDING_REVIEW')
         .map((o) => o.license_key);
 
-      const [ownedLicenseRows, checkoutLinkRows] = await Promise.all([
+      const ownedLicenseRows =
         ownedKeys.length > 0
-          ? sbFetch<DbLicenseRow[]>(
+          ? await sbFetch<DbLicenseRow[]>(
               `/rest/v1/montage_licenses?license_key=in.(${ownedKeys.map((k) => `"${k.replace(/"/g, '')}"`).join(',')})&select=id,license_key,product_id,product_name,plan_duration,creator_username,devices_used,devices_max,device_hwid,status,expires_at,created_at,is_paused`
             )
-          : Promise.resolve([]),
-        pendingCheckoutKeys.length > 0
-          ? sbFetch<{ idem_key: string; response_json?: { checkoutUrl?: string } }[]>(
-              `/rest/v1/montage_idempotency?idem_key=in.(${pendingCheckoutKeys.map((k) => `"${k.replace(/"/g, '')}"`).join(',')})&select=idem_key,response_json`
-            )
-          : Promise.resolve([])
-      ]);
-
-      const checkoutUrlMap = new Map<string, string>();
-      for (const row of checkoutLinkRows ?? []) {
-        if (row.response_json?.checkoutUrl) {
-          checkoutUrlMap.set(row.idem_key.replace(/^youpi_checkout:/, ''), row.response_json.checkoutUrl);
-        }
-      }
+          : [];
 
       const myOrders = (buyerRows ?? []).map((o) => ({
         id: o.id,
@@ -161,10 +136,8 @@ export async function GET(request: Request): Promise<Response> {
         amountUsd: roundMoney(Number(o.amount_usd) || 0),
         amountInr: roundMoney(Number(o.amount_inr) || 0),
         method: o.method,
-        youpiPaymentId: o.youpi_payment_id || '',
-        youpiStatus: o.youpi_status || '',
-        settlementState: o.settlement_state || '',
-        ...(o.status === 'PENDING' && checkoutUrlMap.has(o.id) ? { checkoutUrl: checkoutUrlMap.get(o.id) } : {}),
+        paymentRef: o.payment_ref || '',
+        ...(o.status === 'PENDING' && o.payment_ref?.startsWith('order_') ? { razorpayOrderId: o.payment_ref } : {}),
         status: o.status as 'PENDING' | 'COMPLETED' | 'REJECTED',
         createdAt: o.created_at
       }));
@@ -178,9 +151,7 @@ export async function GET(request: Request): Promise<Response> {
         payableInr: roundMoney(Number(d.payable_inr) || 0),
         method: d.method,
         utr: d.utr,
-        ...(d.status === 'PENDING' && checkoutUrlMap.has(d.payment_id)
-          ? { checkoutUrl: checkoutUrlMap.get(d.payment_id) }
-          : {}),
+        ...(d.status === 'PENDING' && d.utr?.startsWith('order_') ? { razorpayOrderId: d.utr } : {}),
         status: d.status as 'PENDING' | 'COMPLETED' | 'REJECTED',
         createdAt: d.created_at
       }));
@@ -236,7 +207,7 @@ export async function GET(request: Request): Promise<Response> {
         buyerOrders: myOrders,
         shopBot: { ...DEFAULT_SHOP_BOT },
         system: hydratedSystem,
-        youpi: safeYoupiPublic,
+        razorpay: safeRazorpayPublic,
         depositTiers: BUYER_DEPOSIT_TIERS
       });
     }
@@ -285,7 +256,7 @@ export async function GET(request: Request): Promise<Response> {
             : Promise.resolve([]),
         isPrivileged
           ? sbFetch<DbBuyerOrderRow[]>(
-              '/rest/v1/montage_buyer_orders?select=id,buyer_username,buyer_email,product_name,plan_slot,duration_id,amount_usd,supplier_cost_usd,amount_inr,method,payment_ref,youpi_payment_id,youpi_status,settlement_state,status,license_key,created_at&order=created_at.desc&limit=120'
+              '/rest/v1/montage_buyer_orders?select=id,buyer_username,buyer_email,product_name,plan_slot,duration_id,amount_usd,supplier_cost_usd,amount_inr,method,payment_ref,status,license_key,created_at&order=created_at.desc&limit=120'
             )
           : Promise.resolve([]),
         isPrivileged || actor.permissions.telegramBot
@@ -387,22 +358,6 @@ export async function GET(request: Request): Promise<Response> {
             }))
         : [];
 
-    const pendingDepositKeys = (allDeposits ?? [])
-      .filter((d) => d.status === 'PENDING' && d.payment_id.startsWith('MC_DEP_'))
-      .map((d) => `youpi_checkout:${d.payment_id}`);
-
-    const depositCheckoutMap = new Map<string, string>();
-    if (pendingDepositKeys.length > 0) {
-      const depCheckoutRows = await sbFetch<{ idem_key: string; response_json?: { checkoutUrl?: string } }[]>(
-        `/rest/v1/montage_idempotency?idem_key=in.(${pendingDepositKeys.map((k) => `"${k.replace(/"/g, '')}"`).join(',')})&select=idem_key,response_json`
-      ).catch(() => []);
-      for (const row of depCheckoutRows ?? []) {
-        if (row.response_json?.checkoutUrl) {
-          depositCheckoutMap.set(row.idem_key.replace(/^youpi_checkout:/, ''), row.response_json.checkoutUrl);
-        }
-      }
-    }
-
     const visibleDeposits =
       isPrivileged || actor.permissions.deposits || actor.permissions.addBalance
         ? allDeposits
@@ -421,9 +376,7 @@ export async function GET(request: Request): Promise<Response> {
               payableInr: roundMoney(Number(d.payable_inr) || 0),
               method: d.method,
               utr: d.utr,
-              ...(d.status === 'PENDING' && depositCheckoutMap.has(d.payment_id)
-                ? { checkoutUrl: depositCheckoutMap.get(d.payment_id) }
-                : {}),
+              ...(d.status === 'PENDING' && d.utr?.startsWith('order_') ? { razorpayOrderId: d.utr } : {}),
               status: d.status as 'PENDING' | 'COMPLETED' | 'REJECTED',
               createdAt: d.created_at
             }))
@@ -442,9 +395,7 @@ export async function GET(request: Request): Promise<Response> {
       amountInr: roundMoney(Number(o.amount_inr) || 0),
       method: o.method,
       paymentRef: o.payment_ref || '',
-      youpiPaymentId: o.youpi_payment_id || '',
-      youpiStatus: o.youpi_status || '',
-      settlementState: o.settlement_state || '',
+      ...(o.status === 'PENDING' && o.payment_ref?.startsWith('order_') ? { razorpayOrderId: o.payment_ref } : {}),
       status: o.status as 'PENDING' | 'COMPLETED' | 'REJECTED',
       createdAt: o.created_at
     }));
@@ -484,7 +435,7 @@ export async function GET(request: Request): Promise<Response> {
             }
           : undefined;
 
-    const youpiPublic = isOwner ? youpiSettings.publicConfig : safeYoupiPublic;
+    const razorpayPublic = isOwner ? razorpaySettings.publicConfig : safeRazorpayPublic;
 
     return jsonResponse({
       user: {
@@ -510,7 +461,7 @@ export async function GET(request: Request): Promise<Response> {
       buyerOrders,
       shopBot,
       system: hydratedSystem,
-      youpi: youpiPublic,
+      razorpay: razorpayPublic,
       ...(supplierPublic ? { supplier: supplierPublic } : {}),
       ...(financeSummary ? { financeSummary } : {}),
       depositTiers: DEPOSIT_TIERS

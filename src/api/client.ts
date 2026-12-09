@@ -8,6 +8,7 @@ import type {
   ShopBotConfig,
   SystemConfig
 } from '../types/portal.ts';
+import type { RazorpayCheckoutSession, RazorpaySuccessResponse } from '../utils/razorpay.ts';
 
 const TOKEN_STORAGE_KEY = 'montage_session_token_v2';
 const PUBLIC_CATALOG_CACHE_KEY = 'montage_public_catalog_v1';
@@ -35,7 +36,7 @@ function writePublicBootstrapCache(payload: PortalBootstrapPayload): void {
     const safeSubset = {
       products: payload.products,
       system: payload.system,
-      youpi: payload.youpi,
+      razorpay: payload.razorpay,
       depositTiers: payload.depositTiers
     };
     window.localStorage.setItem(PUBLIC_CATALOG_CACHE_KEY, JSON.stringify(safeSubset));
@@ -190,11 +191,32 @@ export const portalApi = {
   submitDeposit(payload: {
     tier: DepositTier;
     method: string;
-    utr?: string;
-  }): Promise<{ success: boolean; paymentId?: string; status?: string; checkoutUrl?: string }> {
+  }): Promise<{ success: boolean; paymentId?: string; status?: string; razorpay?: RazorpayCheckoutSession }> {
     return apiRequest('/api/deposits', {
       method: 'POST',
-      body: JSON.stringify(payload)
+      body: JSON.stringify({ action: 'create', ...payload })
+    });
+  },
+
+  verifyDepositRazorpay(payload: RazorpaySuccessResponse): Promise<{
+    success: boolean;
+    fulfilled: boolean;
+    balanceUsd?: number;
+  }> {
+    return apiRequest('/api/deposits', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'verify_razorpay', ...payload })
+    });
+  },
+
+  syncDepositRazorpay(razorpayOrderId: string): Promise<{
+    success: boolean;
+    fulfilled: boolean;
+    balanceUsd?: number;
+  }> {
+    return apiRequest('/api/deposits', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'sync_razorpay', razorpayOrderId })
     });
   },
 
@@ -299,18 +321,15 @@ export const portalApi = {
     });
   },
 
-  saveYoupiConfig(youpi: {
+  saveRazorpayConfig(razorpay: {
     enabled?: boolean;
-    apiUrl?: string;
-    merchantId?: string;
-    merchantKey?: string;
+    keyId?: string;
+    keySecret?: string;
     webhookSecret?: string;
-    paymentMethod?: 'UPI' | 'MANUAL_UPI';
-    autoFulfillOnObserved?: boolean;
   }): Promise<{ success: boolean }> {
     return apiRequest('/api/admin/action', {
       method: 'POST',
-      body: JSON.stringify({ type: 'save_youpi', youpi })
+      body: JSON.stringify({ type: 'save_razorpay', razorpay })
     });
   },
 
@@ -366,8 +385,7 @@ export const portalApi = {
     planSlot: string;
     buyerEmail: string;
     method: string;
-    paymentRef?: string;
-  }): Promise<{ order: BuyerOrderRecord; checkoutUrl?: string; remainingBalanceUsd?: number }> {
+  }): Promise<{ order: BuyerOrderRecord; razorpay?: RazorpayCheckoutSession; remainingBalanceUsd?: number }> {
     return apiRequest('/api/buyer/public', {
       method: 'POST',
       body: JSON.stringify({ action: 'order', ...payload })
@@ -377,18 +395,36 @@ export const portalApi = {
   submitBuyerDeposit(payload: {
     tier: DepositTier;
     method: string;
-    utr?: string;
-  }): Promise<{ success: boolean; paymentId: string; status: string; checkoutUrl?: string }> {
+  }): Promise<{ success: boolean; paymentId: string; status: string; razorpay?: RazorpayCheckoutSession }> {
     return apiRequest('/api/buyer/public', {
       method: 'POST',
       body: JSON.stringify({ action: 'deposit', ...payload })
     });
   },
 
-  syncYoupiOrder(orderId: string): Promise<{ order: BuyerOrderRecord }> {
+  verifyBuyerRazorpay(payload: RazorpaySuccessResponse): Promise<{
+    success: boolean;
+    fulfilled: boolean;
+    kind: 'buyer_order' | 'deposit';
+    order?: BuyerOrderRecord;
+    balanceUsd?: number;
+  }> {
     return apiRequest('/api/buyer/public', {
       method: 'POST',
-      body: JSON.stringify({ action: 'sync_youpi', orderId })
+      body: JSON.stringify({ action: 'verify_razorpay', ...payload })
+    });
+  },
+
+  syncBuyerRazorpay(params: { orderId?: string; razorpayOrderId?: string }): Promise<{
+    success: boolean;
+    fulfilled: boolean;
+    kind: 'buyer_order' | 'deposit';
+    order?: BuyerOrderRecord;
+    balanceUsd?: number;
+  }> {
+    return apiRequest('/api/buyer/public', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'sync_razorpay', ...params })
     });
   },
 

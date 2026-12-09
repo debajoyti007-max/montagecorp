@@ -1,11 +1,11 @@
 import crypto from 'node:crypto';
-import { fulfillBuyerOrderOnce } from '../../_lib/buyerFulfill.js';
 import { submitDepositRequest } from '../../_lib/depositHelper.js';
 import { roundMoney, type BuyerOrderRecord } from '../../_lib/portalConfig.js';
+import { createRazorpayOrder, loadRazorpaySettings } from '../../_lib/razorpay.js';
+import { verifyAndFulfillRazorpayPayment } from '../../_lib/razorpayFulfill.js';
 import {
   errorResponse,
-  getOriginFromRequest,
-  isPaymentRefAlreadyUsed,
+  HttpError,
   jsonResponse,
   loadProducts,
   loadSystemConfig,
@@ -15,7 +15,6 @@ import {
   sbFetch,
   sbRpc
 } from '../../_lib/supabase.js';
-import { createYoupiPaymentSession, fetchYoupiPaymentStatus, loadYoupiSettings } from '../../_lib/youpi.js';
 
 interface PublicLicenseRow {
   license_key: string;
@@ -41,27 +40,27 @@ interface BuyerOrderFullRow {
   supplier_cost_usd?: number | string;
   amount_inr: number | string;
   method: string;
+  payment_ref?: string;
   status: string;
   license_key: string;
-  youpi_payment_id?: string;
-  youpi_status?: string;
-  settlement_state?: string;
   created_at: string;
 }
 
 export async function POST(request: Request): Promise<Response> {
   try {
     const body = await readJsonBody<{
-      action?: 'verify' | 'reset_hwid' | 'order' | 'deposit' | 'track_order' | 'sync_youpi';
+      action?: 'verify' | 'reset_hwid' | 'order' | 'deposit' | 'verify_razorpay' | 'sync_razorpay' | 'track_order';
       orderId?: string;
       licenseKey?: string;
       productId?: string;
       planSlot?: string;
       buyerEmail?: string;
       method?: string;
-      paymentRef?: string;
       tier?: unknown;
-      utr?: string;
+      razorpay_order_id?: string;
+      razorpay_payment_id?: string;
+      razorpay_signature?: string;
+      razorpayOrderId?: string;
     }>(request);
 
     if (body.action === 'verify') {
@@ -132,13 +131,73 @@ export async function POST(request: Request): Promise<Response> {
         return errorResponse('Permission denied: Adding wallet credits is disabled on your account.', 403);
       }
       return submitDepositRequest({
-        request,
         actor,
         tierInput: body.tier,
-        methodRaw: typeof body.method === 'string' ? body.method.trim() : 'UPI',
-        utrRaw: typeof body.utr === 'string' ? body.utr : '',
+        methodRaw: typeof body.method === 'string' ? body.method.trim() : 'RAZORPAY',
         metadataKind: 'buyer_deposit'
       });
+    }
+
+    if (body.action === 'verify_razorpay' || body.action === 'sync_razorpay') {
+      const actor = await resolveSessionAccount(request);
+      if (!actor) return errorResponse('Unauthorized: Sign in required.', 401);
+
+      let rzpOrderId = (body.razorpay_order_id || body.razorpayOrderId || '').trim();
+      if (!rzpOrderId && body.orderId) {
+        const cleanOrderId = body.orderId.trim().toUpperCase();
+        const rows = await sbFetch<BuyerOrderFullRow[]>(
+          `/rest/v1/montage_buyer_orders?id=eq.${encodeURIComponent(cleanOrderId)}&select=id,buyer_username,payment_ref,method,status&limit=1`
+        );
+        const ord = Array.isArray(rows) ? rows[0] : null;
+        if (!ord) return errorResponse('Order not found.', 404);
+        const isPriv = actor.role === 'owner' || actor.role === 'admin';
+        if (!isPriv && ord.buyer_username.trim().toLowerCase() !== actor.username.toLowerCase()) {
+          return errorResponse('Forbidden: Cannot inspect another account order.', 403);
+        }
+        if (ord.status === 'COMPLETED') {
+          const full = await sbFetch<BuyerOrderFullRow[]>(
+            `/rest/v1/montage_buyer_orders?id=eq.${encodeURIComponent(cleanOrderId)}&select=id,buyer_username,buyer_email,product_name,plan_slot,amount_usd,amount_inr,method,payment_ref,status,license_key,created_at&limit=1`
+          );
+          const f = full?.[0];
+          if (f) {
+            return jsonResponse({
+              success: true,
+              fulfilled: true,
+              kind: 'buyer_order',
+              order: {
+                id: f.id,
+                buyerUsername: f.buyer_username,
+                buyerEmail: f.buyer_email,
+                key: f.license_key,
+                productName: f.product_name,
+                planDuration: f.plan_slot,
+                amountUsd: roundMoney(Number(f.amount_usd) || 0),
+                amountInr: roundMoney(Number(f.amount_inr) || 0),
+                method: f.method,
+                paymentRef: f.payment_ref || '',
+                status: 'COMPLETED',
+                createdAt: f.created_at
+              }
+            });
+          }
+        }
+        rzpOrderId = (ord.payment_ref || '').trim();
+      }
+
+      if (!rzpOrderId) {
+        return errorResponse('Razorpay order ID is required.', 400);
+      }
+
+      const res = await verifyAndFulfillRazorpayPayment({
+        razorpayOrderId: rzpOrderId,
+        razorpayPaymentId: body.razorpay_payment_id,
+        signature: body.razorpay_signature,
+        verifyMode: body.action === 'verify_razorpay' ? 'checkout' : 'sync',
+        actorUsername: actor.username,
+        actorRole: actor.role
+      });
+
+      return jsonResponse({ success: true, ...res });
     }
 
     if (body.action === 'order') {
@@ -152,16 +211,20 @@ export async function POST(request: Request): Promise<Response> {
       const buyerEmail = (
         typeof body.buyerEmail === 'string' && body.buyerEmail.trim() ? body.buyerEmail.trim() : actor.email
       ).toLowerCase();
-      const methodRaw = typeof body.method === 'string' ? body.method.trim() : 'UPI';
+      const methodRaw = typeof body.method === 'string' ? body.method.trim() : 'RAZORPAY';
 
       if (!buyerEmail || !buyerEmail.includes('@')) {
         return errorResponse('Valid email address is required.', 400);
       }
 
-      const [products, system, youpiCfg] = await Promise.all([
+      if (methodRaw !== 'WALLET' && methodRaw !== 'RAZORPAY') {
+        return errorResponse('Razorpay and Wallet Credits are the only supported checkout methods.', 400);
+      }
+
+      const [products, system, rzpCfg] = await Promise.all([
         loadProducts(),
         loadSystemConfig(),
-        loadYoupiSettings()
+        loadRazorpaySettings()
       ]);
 
       const prod = products.find(
@@ -258,93 +321,24 @@ export async function POST(request: Request): Promise<Response> {
         });
       }
 
-      if (methodRaw === 'YOUPI_UPI') {
-        if (!youpiCfg.enabled) {
-          return errorResponse('Automated YouPI-PG UPI checkout is not enabled.', 400);
+      if (!rzpCfg.enabled) {
+        return errorResponse('Razorpay payment gateway is not enabled yet.', 400);
+      }
+      if (amountInr < 1) {
+        return errorResponse('Use Wallet Credits for $0 orders.', 400);
+      }
+
+      const rzpOrder = await createRazorpayOrder({
+        receipt: orderId,
+        amountInr,
+        notes: {
+          kind: 'buyer_order',
+          internal_id: orderId,
+          product_id: prod.id,
+          plan_slot: variant.slot,
+          username: actor.username
         }
-        const origin = getOriginFromRequest(request);
-        const returnUrl = origin ? `${origin}/?youpi_order=${encodeURIComponent(orderId)}` : undefined;
-        const session = await createYoupiPaymentSession({
-          orderId,
-          amountInr,
-          returnUrl,
-          customer: { name: actor.username, email: buyerEmail },
-          metadata: {
-            kind: 'buyer_order',
-            productId: prod.id,
-            planSlot: variant.slot,
-            buyerUsername: actor.username
-          },
-          idempotencyKey: orderId
-        });
-
-        await sbFetch('/rest/v1/montage_buyer_orders', {
-          method: 'POST',
-          headers: { Prefer: 'return=minimal' },
-          body: JSON.stringify({
-            id: orderId,
-            buyer_username: actor.username,
-            buyer_email: buyerEmail,
-            product_id: prod.id,
-            product_name: prod.name,
-            plan_slot: variant.slot,
-            plan_days: variant.days,
-            duration_id: variant.durationId ?? 0,
-            supplier_cost_usd: supplierCostUsd,
-            amount_usd: amountUsd,
-            amount_inr: amountInr,
-            method: 'YouPI UPI',
-            payment_ref: session.paymentId,
-            youpi_payment_id: session.paymentId,
-            youpi_status: session.status,
-            settlement_state: 'PENDING',
-            status: 'PENDING',
-            license_key: 'PENDING_REVIEW',
-            created_at: nowIso,
-            updated_at: nowIso
-          })
-        });
-
-        await sbFetch('/rest/v1/montage_idempotency?on_conflict=idem_key', {
-          method: 'POST',
-          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-          body: JSON.stringify({
-            idem_key: `youpi_checkout:${orderId}`,
-            actor_username: actor.username,
-            response_json: { checkoutUrl: session.checkoutUrl, paymentId: session.paymentId }
-          })
-        }).catch(() => {});
-
-        const order: BuyerOrderRecord = {
-          id: orderId,
-          buyerUsername: actor.username,
-          buyerEmail,
-          key: 'PENDING_REVIEW',
-          productName: prod.name,
-          planDuration: variant.slot,
-          amountUsd,
-          amountInr,
-          method: 'YouPI UPI',
-          youpiPaymentId: session.paymentId,
-          youpiStatus: session.status,
-          settlementState: 'PENDING',
-          checkoutUrl: session.checkoutUrl,
-          status: 'PENDING',
-          createdAt: nowIso
-        };
-
-        return jsonResponse({ success: true, order, checkoutUrl: session.checkoutUrl });
-      }
-
-      const paymentRef = typeof body.paymentRef === 'string' ? body.paymentRef.trim() : '';
-      const method = methodRaw === 'USDT (TRC20)' ? 'USDT (TRC20)' : 'UPI';
-      if (paymentRef.length < 4 || paymentRef.length > 120) {
-        return errorResponse('Valid payment reference / UTR (4-120 characters) is required.', 400);
-      }
-
-      if (await isPaymentRefAlreadyUsed(paymentRef)) {
-        return errorResponse('This payment reference / UTR has already been submitted.', 409);
-      }
+      });
 
       await sbFetch('/rest/v1/montage_buyer_orders', {
         method: 'POST',
@@ -361,14 +355,29 @@ export async function POST(request: Request): Promise<Response> {
           supplier_cost_usd: supplierCostUsd,
           amount_usd: amountUsd,
           amount_inr: amountInr,
-          method,
-          payment_ref: paymentRef,
+          method: 'Razorpay',
+          payment_ref: rzpOrder.razorpayOrderId,
           status: 'PENDING',
           license_key: 'PENDING_REVIEW',
           created_at: nowIso,
           updated_at: nowIso
         })
       });
+
+      await sbFetch('/rest/v1/montage_idempotency?on_conflict=idem_key', {
+        method: 'POST',
+        headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify({
+          idem_key: `rzp_order:${rzpOrder.razorpayOrderId}`,
+          actor_username: actor.username,
+          response_json: {
+            kind: 'buyer_order',
+            internalId: orderId,
+            amountPaise: rzpOrder.amountPaise,
+            username: actor.username
+          }
+        })
+      }).catch(() => {});
 
       const order: BuyerOrderRecord = {
         id: orderId,
@@ -379,90 +388,28 @@ export async function POST(request: Request): Promise<Response> {
         planDuration: variant.slot,
         amountUsd,
         amountInr,
-        method,
-        paymentRef,
+        method: 'Razorpay',
+        paymentRef: rzpOrder.razorpayOrderId,
+        razorpayOrderId: rzpOrder.razorpayOrderId,
         status: 'PENDING',
         createdAt: nowIso
       };
 
-      return jsonResponse({ success: true, order });
-    }
-
-    if (body.action === 'sync_youpi') {
-      const actor = await resolveSessionAccount(request);
-      if (!actor) return errorResponse('Unauthorized: Sign in required.', 401);
-
-      const orderId = typeof body.orderId === 'string' ? body.orderId.trim().toUpperCase() : '';
-      if (!orderId) return errorResponse('Order ID is required.', 400);
-
-      const rows = await sbFetch<BuyerOrderFullRow[]>(
-        `/rest/v1/montage_buyer_orders?id=eq.${encodeURIComponent(orderId)}&select=id,buyer_username,buyer_email,product_id,product_name,plan_slot,duration_id,amount_usd,supplier_cost_usd,amount_inr,method,status,license_key,youpi_payment_id,youpi_status,settlement_state,created_at&limit=1`
-      );
-      const ord = Array.isArray(rows) ? rows[0] : null;
-      if (!ord) return errorResponse('Order not found.', 404);
-
-      const isOwnerOrAdmin = actor.role === 'owner' || actor.role === 'admin';
-      const isBuyerOwner = ord.buyer_username.trim().toLowerCase() === actor.username.toLowerCase();
-      if (!isOwnerOrAdmin && !isBuyerOwner) {
-        return errorResponse('Forbidden: Cannot inspect another account order.', 403);
-      }
-
-      if (!ord.youpi_payment_id) {
-        return errorResponse('This order does not use a YouPI-PG session.', 400);
-      }
-
-      const [details, youpiCfg] = await Promise.all([
-        fetchYoupiPaymentStatus(ord.youpi_payment_id),
-        loadYoupiSettings()
-      ]);
-
-      const nextStatus = String(details.status || ord.youpi_status || '').toUpperCase();
-      const nextSettlement = String(details.settlementState || ord.settlement_state || '').toUpperCase();
-      const shouldFulfill =
-        ord.status === 'PENDING' &&
-        (nextSettlement === 'RECONCILED' ||
-          nextStatus === 'RECONCILED' ||
-          (nextStatus === 'OBSERVED_SUCCESS' && youpiCfg.autoFulfillOnObserved));
-
-      let currentOrderStatus = ord.status;
-      let currentKey = ord.license_key;
-
-      await sbFetch(`/rest/v1/montage_buyer_orders?id=eq.${encodeURIComponent(ord.id)}`, {
-        method: 'PATCH',
-        headers: { Prefer: 'return=minimal' },
-        body: JSON.stringify({
-          youpi_status: nextStatus,
-          settlement_state: nextSettlement,
-          updated_at: new Date().toISOString()
-        })
-      });
-
-      if (shouldFulfill) {
-        const res = await fulfillBuyerOrderOnce(ord);
-        if (res.fulfilled && res.licenseKey) {
-          currentOrderStatus = 'COMPLETED';
-          currentKey = res.licenseKey;
-        }
-      }
-
       return jsonResponse({
         success: true,
-        order: {
-          id: ord.id,
-          buyerUsername: ord.buyer_username,
-          buyerEmail: ord.buyer_email,
-          key: currentKey,
-          productName: ord.product_name,
-          planDuration: ord.plan_slot,
-          amountUsd: roundMoney(Number(ord.amount_usd) || 0),
-          amountInr: roundMoney(Number(ord.amount_inr) || 0),
-          method: ord.method,
-          youpiPaymentId: ord.youpi_payment_id,
-          youpiStatus: nextStatus,
-          settlementState: nextSettlement,
-          checkoutUrl: typeof details.checkoutUrl === 'string' ? details.checkoutUrl : undefined,
-          status: currentOrderStatus,
-          createdAt: ord.created_at
+        order,
+        razorpay: {
+          keyId: rzpOrder.keyId,
+          orderId: rzpOrder.razorpayOrderId,
+          amountPaise: rzpOrder.amountPaise,
+          currency: rzpOrder.currency,
+          name: system.brandName || 'MONTAGE CORPORATION',
+          description: `${prod.name} · ${variant.slot}`,
+          receiptId: orderId,
+          prefill: {
+            name: actor.username,
+            email: buyerEmail
+          }
         }
       });
     }
@@ -475,7 +422,7 @@ export async function POST(request: Request): Promise<Response> {
       }
 
       const rows = await sbFetch<BuyerOrderFullRow[]>(
-        `/rest/v1/montage_buyer_orders?id=eq.${encodeURIComponent(orderId)}&select=id,buyer_username,buyer_email,product_name,plan_slot,amount_usd,amount_inr,method,status,license_key,youpi_payment_id,youpi_status,settlement_state,created_at&limit=1`
+        `/rest/v1/montage_buyer_orders?id=eq.${encodeURIComponent(orderId)}&select=id,buyer_username,buyer_email,product_name,plan_slot,amount_usd,amount_inr,method,payment_ref,status,license_key,created_at&limit=1`
       );
 
       const ord = Array.isArray(rows) ? rows[0] : null;
@@ -492,9 +439,7 @@ export async function POST(request: Request): Promise<Response> {
         amountUsd: roundMoney(Number(ord.amount_usd) || 0),
         amountInr: roundMoney(Number(ord.amount_inr) || 0),
         method: ord.method,
-        youpiPaymentId: ord.youpi_payment_id || '',
-        youpiStatus: ord.youpi_status || '',
-        settlementState: ord.settlement_state || '',
+        paymentRef: ord.payment_ref || '',
         status: (ord.status as BuyerOrderRecord['status']) || 'PENDING',
         createdAt: ord.created_at
       };
@@ -504,7 +449,9 @@ export async function POST(request: Request): Promise<Response> {
 
     return errorResponse('Unsupported buyer action.', 400);
   } catch (err) {
-    console.error('POST /api/buyer/public error:', err);
-    return errorResponse(err instanceof Error ? err.message : 'Request failed.', 500);
+    if (!(err instanceof HttpError) || err.status >= 500) {
+      console.error('POST /api/buyer/public error:', err);
+    }
+    return errorResponse(err instanceof Error ? err.message : 'Request failed.', err instanceof HttpError ? err.status : 500);
   }
 }

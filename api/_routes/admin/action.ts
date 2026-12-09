@@ -1,12 +1,12 @@
 import { fulfillBuyerOrderOnce } from '../../_lib/buyerFulfill.js';
 import {
-  isValidUpiVpa,
   normalizePlatform,
   normalizeProductVariants,
   roundMoney,
   type ProductItem,
   type SystemConfig
 } from '../../_lib/portalConfig.js';
+import { saveRazorpaySettings } from '../../_lib/razorpay.js';
 import {
   saveSupplierSettings,
   syncSupplierCatalogToDb
@@ -23,7 +23,6 @@ import {
   sbFetch,
   sbRpc
 } from '../../_lib/supabase.js';
-import { saveYoupiSettings } from '../../_lib/youpi.js';
 
 interface BuyerOrderDbRow {
   id: string;
@@ -52,7 +51,7 @@ export async function POST(request: Request): Promise<Response> {
         | 'sync_supplier'
         | 'apply_markup'
         | 'save_supplier'
-        | 'save_youpi';
+        | 'save_razorpay';
       depositId?: string;
       orderId?: string;
       decision?: 'COMPLETED' | 'REJECTED';
@@ -64,14 +63,11 @@ export async function POST(request: Request): Promise<Response> {
         apiToken?: string;
         defaultMarkupPercent?: number;
       };
-      youpi?: {
+      razorpay?: {
         enabled?: boolean;
-        apiUrl?: string;
-        merchantId?: string;
-        merchantKey?: string;
+        keyId?: string;
+        keySecret?: string;
         webhookSecret?: string;
-        paymentMethod?: 'UPI' | 'MANUAL_UPI';
-        autoFulfillOnObserved?: boolean;
       };
     }>(request);
 
@@ -172,23 +168,23 @@ export async function POST(request: Request): Promise<Response> {
       return jsonResponse({ success: true, markupPercent, ...result });
     }
 
-    if (body.type === 'save_youpi') {
+    if (body.type === 'save_razorpay') {
       if (actor.role !== 'owner') {
-        return errorResponse('Only Owners can update YouPI-PG gateway settings.', 403);
+        return errorResponse('Only Owners can update Razorpay gateway settings.', 403);
       }
-      const youpi = await saveYoupiSettings(body.youpi ?? {});
+      const razorpay = await saveRazorpaySettings(body.razorpay ?? {});
       await sbFetch('/rest/v1/montage_activities', {
         method: 'POST',
         headers: { Prefer: 'return=minimal' },
         body: JSON.stringify({
-          title: 'YouPI-PG Gateway Updated',
+          title: 'Razorpay Gateway Updated',
           event_type: 'SECURITY',
-          details: `YouPI-PG ${youpi.enabled ? 'enabled' : 'disabled'} (${youpi.paymentMethod})`,
+          details: `Razorpay ${razorpay.enabled ? 'enabled' : 'disabled'} (${razorpay.keyId || 'no keyId'})`,
           actor_username: actor.username,
           status: 'SUCCESS'
         })
       }).catch(() => {});
-      return jsonResponse({ success: true, youpi });
+      return jsonResponse({ success: true, razorpay });
     }
 
     if (body.type === 'save_supplier') {
@@ -277,15 +273,9 @@ export async function POST(request: Request): Promise<Response> {
       }
       const patch = body.system ?? {};
       const existing = await loadSystemConfig();
-      const candidateUpi = typeof patch.upiId === 'string' ? patch.upiId.trim() : existing.upiId;
-      if (candidateUpi && !isValidUpiVpa(candidateUpi)) {
-        return errorResponse('Invalid UPI VPA format (expected handle@bank).', 400);
-      }
       const next: SystemConfig = {
         brandName: typeof patch.brandName === 'string' && patch.brandName.trim() ? patch.brandName.trim() : existing.brandName,
         apiBaseUrl: typeof patch.apiBaseUrl === 'string' ? patch.apiBaseUrl.trim() : existing.apiBaseUrl,
-        upiId: candidateUpi,
-        trc20Address: typeof patch.trc20Address === 'string' ? patch.trc20Address.trim() : existing.trc20Address,
         usdtToInrRate:
           typeof patch.usdtToInrRate === 'number' && Number.isFinite(patch.usdtToInrRate) && patch.usdtToInrRate > 0
             ? roundMoney(patch.usdtToInrRate)

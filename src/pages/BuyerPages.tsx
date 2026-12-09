@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useEscapeKey } from '../utils/motion.ts';
 import type {
   BuyerOrderRecord,
@@ -6,20 +6,22 @@ import type {
   DepositTier,
   PendingPurchaseIntent,
   ProductItem,
-  SystemConfig,
-  YoupiConfigPublic
+  RazorpayConfigPublic,
+  SystemConfig
 } from '../types/portal.ts';
+import {
+  isRazorpayReady,
+  openRazorpayCheckout,
+  type RazorpayCheckoutSession,
+  type RazorpaySuccessResponse
+} from '../utils/razorpay.ts';
 import { BoltIcon, CloseIcon, CopyIcon, HistoryIcon, KeyIcon, LockIcon } from '../components/Icons.tsx';
 import { WalletDepositSection } from '../components/WalletDepositSection.tsx';
-
-const UpiPaymentBox = lazy(() =>
-  import('../components/UpiPaymentBox.tsx').then((m) => ({ default: m.UpiPaymentBox }))
-);
 
 export const BuyerStoreView: React.FC<{
   products: ProductItem[];
   system: SystemConfig;
-  youpi?: YoupiConfigPublic;
+  razorpay?: RazorpayConfigPublic;
   isAuthenticated: boolean;
   loading?: boolean;
   userEmail?: string;
@@ -34,15 +36,15 @@ export const BuyerStoreView: React.FC<{
     planSlot: string;
     buyerEmail: string;
     method: string;
-    paymentRef?: string;
-  }) => Promise<{ order: BuyerOrderRecord; checkoutUrl?: string; remainingBalanceUsd?: number } | null>;
+  }) => Promise<{ order: BuyerOrderRecord; razorpay?: RazorpayCheckoutSession; remainingBalanceUsd?: number } | null>;
+  onVerifyRazorpay: (payload: RazorpaySuccessResponse) => Promise<BuyerOrderRecord | null>;
   onNavigateOrders?: () => void;
   onNavigateWallet?: () => void;
   onNotify: (kind: 'success' | 'error' | 'info', msg: string) => void;
 }> = ({
   products,
   system,
-  youpi,
+  razorpay,
   isAuthenticated,
   loading = false,
   userEmail = '',
@@ -53,6 +55,7 @@ export const BuyerStoreView: React.FC<{
   onConsumeInitialSelection,
   onRequireLogin,
   onPlaceOrder,
+  onVerifyRazorpay,
   onNavigateOrders,
   onNavigateWallet,
   onNotify
@@ -63,14 +66,11 @@ export const BuyerStoreView: React.FC<{
   const [popupProduct, setPopupProduct] = useState<ProductItem | null>(null);
   const [selected, setSelected] = useState<{ product: ProductItem; planSlot: string; priceUsd: number } | null>(null);
   const [email, setEmail] = useState(userEmail);
-  const [refId, setRefId] = useState('');
-  const [method, setMethod] = useState<'WALLET' | 'YOUPI_UPI' | 'UPI' | 'USDT (TRC20)'>(
-    youpi?.enabled ? 'YOUPI_UPI' : 'UPI'
-  );
+  const [method, setMethod] = useState<'WALLET' | 'RAZORPAY'>('RAZORPAY');
   const [receipt, setReceipt] = useState<BuyerOrderRecord | null>(null);
-  const [checkoutUrl, setCheckoutUrl] = useState('');
   const [busy, setBusy] = useState(false);
 
+  const rzpReady = isRazorpayReady(razorpay);
   const discountFactor =
     isAuthenticated && userDiscountPercent > 0 ? (100 - Math.min(90, Math.max(0, userDiscountPercent))) / 100 : 1;
   const effPriceUsd = selected ? Math.round(selected.priceUsd * discountFactor * 100) / 100 : 0;
@@ -85,31 +85,17 @@ export const BuyerStoreView: React.FC<{
   }, [userEmail, email]);
 
   useEffect(() => {
-    if (!youpi?.enabled && method === 'YOUPI_UPI') {
-      setMethod('UPI');
-    } else if (youpi?.enabled && !selected) {
-      setMethod('YOUPI_UPI');
-    }
-  }, [youpi?.enabled, method, selected]);
-
-  useEffect(() => {
     if (!isAuthenticated || !initialSelection || active.length === 0) return;
     const prod = active.find((p) => p.id === initialSelection.productId);
     const variant = prod?.variants.find((v) => v.slot === initialSelection.planSlot) ?? prod?.variants[0];
     if (prod && variant) {
       const initEffPrice = Math.round(variant.priceUsd * discountFactor * 100) / 100;
-      setMethod(
-        canBuyWithCredits && userBalanceUsd >= initEffPrice
-          ? 'WALLET'
-          : youpi?.enabled
-            ? 'YOUPI_UPI'
-            : 'UPI'
-      );
+      setMethod(canBuyWithCredits && userBalanceUsd >= initEffPrice ? 'WALLET' : 'RAZORPAY');
       setSelected({ product: prod, planSlot: variant.slot, priceUsd: variant.priceUsd });
       setPopupProduct(null);
     }
     onConsumeInitialSelection?.();
-  }, [isAuthenticated, initialSelection, active, onConsumeInitialSelection, canBuyWithCredits, userBalanceUsd, discountFactor, youpi?.enabled]);
+  }, [isAuthenticated, initialSelection, active, onConsumeInitialSelection, canBuyWithCredits, userBalanceUsd, discountFactor]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -131,13 +117,7 @@ export const BuyerStoreView: React.FC<{
       return;
     }
     const planEffPrice = Math.round(priceUsd * discountFactor * 100) / 100;
-    setMethod(
-      canBuyWithCredits && userBalanceUsd >= planEffPrice
-        ? 'WALLET'
-        : youpi?.enabled
-          ? 'YOUPI_UPI'
-          : 'UPI'
-    );
+    setMethod(canBuyWithCredits && userBalanceUsd >= planEffPrice ? 'WALLET' : 'RAZORPAY');
     setPopupProduct(null);
     setSelected({ product: prod, planSlot: slot, priceUsd });
   };
@@ -162,27 +142,35 @@ export const BuyerStoreView: React.FC<{
         onNotify('error', `Insufficient wallet credits ($${userBalanceUsd.toFixed(2)} available, need $${effPriceUsd.toFixed(2)}).`);
         return;
       }
+    } else if (!rzpReady) {
+      onNotify('error', 'Razorpay payment gateway is not configured yet.');
+      return;
     }
+
     setBusy(true);
     try {
       const res = await onPlaceOrder({
         productId: selected.product.id,
         planSlot: selected.planSlot,
         buyerEmail: email,
-        method,
-        ...(method !== 'YOUPI_UPI' && method !== 'WALLET' ? { paymentRef: refId } : {})
+        method
       });
-      if (res) {
+      if (!res) return;
+
+      if (method === 'RAZORPAY' && res.razorpay) {
         setReceipt(res.order);
         setSelected(null);
-        setRefId('');
-        if (res.checkoutUrl) {
-          setCheckoutUrl(res.checkoutUrl);
-          window.open(res.checkoutUrl, '_blank', 'noopener,noreferrer');
-        } else {
-          setCheckoutUrl('');
+        const paymentResult = await openRazorpayCheckout(res.razorpay);
+        const verifiedOrder = await onVerifyRazorpay(paymentResult);
+        if (verifiedOrder) {
+          setReceipt(verifiedOrder);
         }
+      } else {
+        setReceipt(res.order);
+        setSelected(null);
       }
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Checkout cancelled or failed');
     } finally {
       setBusy(false);
     }
@@ -203,21 +191,10 @@ export const BuyerStoreView: React.FC<{
           <div className="page-split-head" style={{ marginBottom: 8 }}>
             <strong style={{ color: receipt.key === 'PENDING_REVIEW' ? 'var(--amber)' : '#49e6a8' }}>
               {receipt.key === 'PENDING_REVIEW'
-                ? `Order Created · ${receipt.productName}`
+                ? `Order Pending · ${receipt.productName}`
                 : `Key Issued · ${receipt.productName}`}
             </strong>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              {checkoutUrl && (
-                <a
-                  href={checkoutUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="btn-emerald"
-                  style={{ width: 'auto', height: 30, padding: '0 12px', fontSize: 12, textDecoration: 'none' }}
-                >
-                  Open YouPI Payment Page
-                </a>
-              )}
               {onNavigateOrders && (
                 <button type="button" className="btn-ghost" onClick={onNavigateOrders}>
                   View My Orders
@@ -238,7 +215,7 @@ export const BuyerStoreView: React.FC<{
           </div>
           <div className="mono-code" style={{ fontSize: 13, fontWeight: 700, color: '#8ee0ff' }}>
             {receipt.key === 'PENDING_REVIEW'
-              ? `Order ID: ${receipt.id} · ${checkoutUrl ? 'Complete UPI payment on YouPI Portal' : 'Pending Verification'}`
+              ? `Order ID: ${receipt.id} · Complete or verify Razorpay payment in My Orders`
               : receipt.key}
           </div>
         </div>
@@ -406,7 +383,7 @@ export const BuyerStoreView: React.FC<{
                 }}
               >
                 <LockIcon size={13} />
-                <span>Select any plan below — sign in or create a buyer account to generate its custom UPI QR &amp; checkout.</span>
+                <span>Select any plan below — sign in or create a buyer account to pay securely with Razorpay or Wallet Credits.</span>
               </div>
             )}
 
@@ -499,28 +476,7 @@ export const BuyerStoreView: React.FC<{
                   </div>
                 </>
               )}
-              {method === 'USDT (TRC20)' && (
-                <div className="summary-row">
-                  <span className="label">Pay To:</span>
-                  <span className="val mono-code" style={{ fontSize: 12 }}>
-                    {system.trc20Address || 'Not Configured'}
-                  </span>
-                </div>
-              )}
             </div>
-
-            {method === 'UPI' && (
-              <Suspense fallback={<div className="upi-qr-shell" style={{ textAlign: 'center', fontSize: 12, color: 'var(--ink-muted)' }}>Preparing QR...</div>}>
-                <UpiPaymentBox
-                  upiId={system.upiId}
-                  payeeName={system.brandName || 'MONTAGE CORPORATION'}
-                  amountInr={effPriceInr}
-                  amountUsd={effPriceUsd}
-                  itemTitle={`${selected.product.name} · ${selected.planSlot}`}
-                  onNotify={onNotify}
-                />
-              </Suspense>
-            )}
 
             <div className="field-group">
               <label className="field-label">DELIVERY EMAIL</label>
@@ -532,16 +488,16 @@ export const BuyerStoreView: React.FC<{
               <select
                 className="text-input"
                 value={method}
-                onChange={(e) => setMethod(e.target.value as 'WALLET' | 'YOUPI_UPI' | 'UPI' | 'USDT (TRC20)')}
+                onChange={(e) => setMethod(e.target.value as 'WALLET' | 'RAZORPAY')}
               >
                 {isAuthenticated && canBuyWithCredits && (
                   <option value="WALLET">
                     Wallet Credits (${userBalanceUsd.toFixed(2)}){hasEnoughCredits ? ' · Instant Key' : ' · Insufficient'}
                   </option>
                 )}
-                {youpi?.enabled && <option value="YOUPI_UPI">YouPI Automated UPI QR (Instant Gateway)</option>}
-                <option value="UPI">PhonePe / UPI Dynamic QR (Custom per Item)</option>
-                <option value="USDT (TRC20)">USDT (TRC20)</option>
+                <option value="RAZORPAY">
+                  Razorpay (UPI · Cards · Wallets · NetBanking){rzpReady ? '' : ' · Offline'}
+                </option>
               </select>
             </div>
 
@@ -578,47 +534,35 @@ export const BuyerStoreView: React.FC<{
                         onNavigateWallet();
                       }}
                     >
-                      Top Up Wallet
+                      Top Up via Razorpay
                     </button>
                   )}
                 </div>
               )
-            ) : method !== 'YOUPI_UPI' ? (
-              <div className="field-group">
-                <label className="field-label">
-                  {method === 'UPI' ? '12-DIGIT UTR / UPI TRANSACTION REFERENCE' : 'TX HASH'}
-                </label>
-                <input
-                  className="text-input mono-code"
-                  placeholder={method === 'UPI' ? 'Paste UTR from PhonePe / GPay / Paytm' : 'Enter TRC20 transaction hash'}
-                  value={refId}
-                  onChange={(e) => setRefId(e.target.value)}
-                  required
-                  minLength={4}
-                />
+            ) : !rzpReady ? (
+              <div style={{ fontSize: 12, color: '#fda4af', marginBottom: 14 }}>
+                Razorpay payment gateway is not enabled yet. Contact the Owner or pay with Wallet Credits.
               </div>
             ) : (
               <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginBottom: 14 }}>
-                You will be redirected to YouPI-PG Checkout to scan the live UPI QR for ₹{effPriceInr}.
+                Opens Razorpay Secure Checkout to pay ₹{effPriceInr} via UPI, Cards, or NetBanking with instant license delivery.
               </div>
             )}
 
             <button
               type="submit"
               className="btn-emerald"
-              disabled={busy || (method === 'WALLET' && !hasEnoughCredits)}
+              disabled={busy || (method === 'WALLET' ? !hasEnoughCredits : !rzpReady)}
             >
               {busy
                 ? method === 'WALLET'
                   ? 'Minting License Key...'
-                  : 'Preparing Checkout...'
+                  : 'Opening Razorpay Checkout...'
                 : method === 'WALLET'
                   ? hasEnoughCredits
                     ? `Buy Instantly ($${effPriceUsd.toFixed(2)})`
                     : 'Insufficient Wallet Credits'
-                  : method === 'YOUPI_UPI'
-                    ? `Pay ₹${effPriceInr} via YouPI UPI`
-                    : 'Submit Payment Reference'}
+                  : `Pay ₹${effPriceInr} via Razorpay`}
             </button>
           </form>
         </div>
@@ -725,10 +669,10 @@ export const BuyerVerifyView: React.FC<{
 export const BuyerOrdersView: React.FC<{
   orders: BuyerOrderRecord[];
   products: ProductItem[];
-  onSyncYoupiOrder?: (orderId: string) => Promise<void>;
+  onSyncRazorpayOrder?: (orderId: string) => Promise<void>;
   onTrackOrder: (orderId: string, buyerEmail: string) => Promise<BuyerOrderRecord | null>;
   onNotify: (kind: 'success' | 'error' | 'info', msg: string) => void;
-}> = ({ orders, products, onSyncYoupiOrder, onTrackOrder, onNotify }) => {
+}> = ({ orders, products, onSyncRazorpayOrder, onTrackOrder, onNotify }) => {
   const [orderId, setOrderId] = useState('');
   const [buyerEmail, setBuyerEmail] = useState('');
   const [tracked, setTracked] = useState<BuyerOrderRecord | null>(null);
@@ -769,9 +713,6 @@ export const BuyerOrdersView: React.FC<{
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                     <strong className="mono-code">{o.id}</strong>
                     <span className={`status-pill ${o.status.toLowerCase()}`}>{o.status}</span>
-                    {o.youpiStatus && (
-                      <span className="rate-pill" style={{ fontSize: 10 }}>YouPI: {o.youpiStatus}</span>
-                    )}
                   </div>
                   <div className="mono-code" style={{ fontWeight: 700, color: '#8ee0ff', marginTop: 4 }}>
                     {o.key}
@@ -781,18 +722,7 @@ export const BuyerOrdersView: React.FC<{
                   </div>
                 </div>
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  {o.status === 'PENDING' && o.checkoutUrl && (
-                    <a
-                      href={o.checkoutUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="btn-emerald"
-                      style={{ width: 'auto', height: 32, padding: '0 12px', fontSize: 12, textDecoration: 'none', display: 'inline-flex', alignItems: 'center' }}
-                    >
-                      Resume Payment
-                    </a>
-                  )}
-                  {o.status === 'PENDING' && o.youpiPaymentId && onSyncYoupiOrder && (
+                  {o.status === 'PENDING' && o.razorpayOrderId && onSyncRazorpayOrder && (
                     <button
                       type="button"
                       className="btn-ghost"
@@ -800,13 +730,13 @@ export const BuyerOrdersView: React.FC<{
                       onClick={async () => {
                         setSyncingId(o.id);
                         try {
-                          await onSyncYoupiOrder(o.id);
+                          await onSyncRazorpayOrder(o.id);
                         } finally {
                           setSyncingId('');
                         }
                       }}
                     >
-                      {syncingId === o.id ? 'Syncing...' : 'Sync Payment'}
+                      {syncingId === o.id ? 'Checking...' : 'Verify Payment'}
                     </button>
                   )}
                   {o.status === 'COMPLETED' && (
@@ -918,12 +848,14 @@ export const BuyerWalletView: React.FC<{
   balanceUsd: number;
   tiers: DepositTier[];
   system: SystemConfig;
-  youpi?: YoupiConfigPublic;
+  razorpay?: RazorpayConfigPublic;
   deposits: DepositRecord[];
   canAddCredits?: boolean;
-  onSubmitDeposit: (payload: { tier: DepositTier; method: string; utr?: string }) => Promise<{ checkoutUrl?: string } | boolean>;
+  onSubmitDeposit: (payload: { tier: DepositTier; method: string }) => Promise<{ razorpay?: RazorpayCheckoutSession } | boolean>;
+  onVerifyDeposit: (payload: RazorpaySuccessResponse) => Promise<boolean>;
+  onSyncDeposit?: (razorpayOrderId: string) => Promise<boolean>;
   onNotify?: (kind: 'success' | 'error' | 'info', msg: string) => void;
-}> = ({ balanceUsd, tiers, system, youpi, deposits, canAddCredits = true, onSubmitDeposit, onNotify }) => {
+}> = ({ balanceUsd, tiers, system, razorpay, deposits, canAddCredits = true, onSubmitDeposit, onVerifyDeposit, onSyncDeposit, onNotify }) => {
   if (!canAddCredits) {
     return (
       <div className="narrow-shell">
@@ -945,9 +877,11 @@ export const BuyerWalletView: React.FC<{
       balanceUsd={balanceUsd}
       tiers={tiers}
       system={system}
-      youpi={youpi}
+      razorpay={razorpay}
       deposits={deposits}
       onSubmitDeposit={onSubmitDeposit}
+      onVerifyDeposit={onVerifyDeposit}
+      onSyncDeposit={onSyncDeposit}
       onNotify={onNotify}
     />
   );

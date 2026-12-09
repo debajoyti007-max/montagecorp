@@ -116,7 +116,7 @@ export interface DepositRecord {
   payableInr: number;
   method: string;
   utr: string;
-  checkoutUrl?: string;
+  razorpayOrderId?: string;
   status: 'PENDING' | 'COMPLETED' | 'REJECTED';
   createdAt: string;
 }
@@ -148,10 +148,7 @@ export interface BuyerOrderRecord {
   amountInr: number;
   method: string;
   paymentRef?: string;
-  youpiPaymentId?: string;
-  youpiStatus?: string;
-  settlementState?: string;
-  checkoutUrl?: string;
+  razorpayOrderId?: string;
   status: 'PENDING' | 'COMPLETED' | 'REJECTED';
   createdAt: string;
 }
@@ -170,8 +167,6 @@ export interface ShopBotConfig {
 export interface SystemConfig {
   brandName: string;
   apiBaseUrl: string;
-  upiId: string;
-  trc20Address: string;
   usdtToInrRate: number;
   allowBuyerSelfHwidReset: boolean;
   maintenanceMode: boolean;
@@ -185,16 +180,13 @@ export interface SupplierConfigPublic {
   lastSyncedAt: string;
 }
 
-export interface YoupiConfigPublic {
+export interface RazorpayConfigPublic {
   enabled: boolean;
-  apiUrl: string;
-  merchantId: string;
-  hasMerchantKey: boolean;
-  maskedMerchantKey: string;
+  keyId: string;
+  hasKeySecret: boolean;
+  maskedKeySecret: string;
   hasWebhookSecret: boolean;
   maskedWebhookSecret: string;
-  paymentMethod: 'UPI' | 'MANUAL_UPI';
-  autoFulfillOnObserved: boolean;
 }
 
 export interface FinanceSummary {
@@ -230,7 +222,7 @@ export interface PortalBootstrapPayload {
   buyerOrders: BuyerOrderRecord[];
   shopBot: ShopBotConfig;
   system: SystemConfig;
-  youpi?: YoupiConfigPublic;
+  razorpay?: RazorpayConfigPublic;
   supplier?: SupplierConfigPublic;
   financeSummary?: FinanceSummary;
   depositTiers: DepositTier[];

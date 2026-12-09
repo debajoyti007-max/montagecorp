@@ -136,6 +136,12 @@ export function jsonResponse(data: unknown, status = 200): Response {
   });
 }
 
+export class HttpError extends Error {
+  constructor(message: string, public readonly status = 400) {
+    super(message);
+  }
+}
+
 export function errorResponse(message: string, status = 400, extra?: Record<string, unknown>): Response {
   return jsonResponse({ success: false, error: message, ...(extra ?? {}) }, status);
 }
@@ -328,7 +334,7 @@ export async function loadConfigMap(bypassCache = false): Promise<Record<string,
     45_000,
     async () => {
       const rows = await sbFetch<{ key: string; value: Record<string, unknown> }[]>(
-        '/rest/v1/montage_config?key=in.(system_settings,youpi_settings,supplier_settings)&select=key,value'
+        '/rest/v1/montage_config?key=in.(system_settings,razorpay_settings,supplier_settings)&select=key,value'
       );
       const out: Record<string, Record<string, unknown>> = {};
       for (const row of rows ?? []) {
@@ -647,19 +653,4 @@ export async function mintLicenseKeys(params: {
     plan: finalized.plan || selectedVariant.slot,
     idempotent: false
   };
-}
-
-export async function isPaymentRefAlreadyUsed(rawRef: string): Promise<boolean> {
-  const clean = rawRef.trim();
-  if (!clean) return false;
-  const variants = Array.from(new Set([clean, clean.toUpperCase(), clean.toLowerCase()]));
-  const inClause = `in.(${variants.map((v) => encodeURIComponent(v)).join(',')})`;
-  const [orderRows, depositRows] = await Promise.all([
-    sbFetch<{ id: string }[]>(`/rest/v1/montage_buyer_orders?payment_ref=${inClause}&select=id&limit=1`),
-    sbFetch<{ id: string }[]>(`/rest/v1/montage_deposits?utr=${inClause}&select=id&limit=1`)
-  ]);
-  return (
-    (Array.isArray(orderRows) && orderRows.length > 0) ||
-    (Array.isArray(depositRows) && depositRows.length > 0)
-  );
 }
