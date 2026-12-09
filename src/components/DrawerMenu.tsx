@@ -167,6 +167,28 @@ export const DrawerMenu: React.FC<DrawerMenuProps> = ({
             </button>
           ))}
 
+          {isPrivileged && (roleView === 'owner' || roleView === 'admin') && (
+            <>
+              <div className="drawer-divider" />
+              <div style={{ fontSize: 10, fontFamily: 'var(--font-mono)', letterSpacing: '0.08em', color: 'var(--ink-dim)', padding: '2px 6px' }}>
+                CREDITS &amp; SELLER TOOLS
+              </div>
+              {sellerItems
+                .filter((i) => i.show)
+                .map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`drawer-item ${activePage === item.id ? 'is-active' : ''}`}
+                    onClick={() => choose(item.id)}
+                  >
+                    {item.icon}
+                    <span style={{ flex: 1 }}>{item.label}</span>
+                  </button>
+                ))}
+            </>
+          )}
+
           <div className="drawer-divider" />
 
           {isAuthenticated ? (

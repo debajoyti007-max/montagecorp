@@ -220,8 +220,34 @@ export const App: React.FC = () => {
     await refreshPortal(false);
   };
 
-  const hasSession = Boolean(data.user && getSessionToken());
-  const waitingForSession = loading && Boolean(getSessionToken()) && !data.user;
+  const currentUser = data.user;
+  const hasSession = Boolean(currentUser && getSessionToken());
+  const waitingForSession = loading && Boolean(getSessionToken()) && !currentUser;
+
+  const navigatePortal = useCallback(
+    (page: NavPage) => {
+      if (page.startsWith('admin-') && currentUser && (currentUser.role === 'owner' || currentUser.role === 'admin')) {
+        setRoleView(currentUser.role);
+      } else if (
+        page === 'dashboard' ||
+        page === 'add-balance' ||
+        page === 'key-generator' ||
+        page === 'key-history' ||
+        page === 'transactions' ||
+        page === 'sub-sellers' ||
+        page === 'shop-bot' ||
+        page === 'api-access'
+      ) {
+        if (currentUser && currentUser.role !== 'buyer') {
+          setRoleView('reseller');
+        }
+      } else if (page === 'buyer-store' || page === 'buyer-verify' || page === 'buyer-orders') {
+        setRoleView('buyer');
+      }
+      setActivePage(page);
+    },
+    [currentUser]
+  );
 
   if (authScreen && !hasSession) {
     return (
@@ -251,7 +277,6 @@ export const App: React.FC = () => {
   }
 
   const effectiveRoleView: PortalRole = hasSession ? roleView : 'buyer';
-  const currentUser = data.user;
   const pendingDeposits = data.deposits.filter((d) => d.status === 'PENDING').length;
   const pendingOrders = data.buyerOrders.filter((o) => o.status === 'PENDING').length;
 
@@ -284,7 +309,7 @@ export const App: React.FC = () => {
         activePage={activePage}
         permissions={currentUser?.permissions}
         pendingDepositsCount={pendingDeposits + pendingOrders}
-        onSelectPage={setActivePage}
+        onSelectPage={navigatePortal}
         onSwitchRoleView={(next) => {
           setRoleView(next);
           setActivePage(defaultPageForRole(next));
@@ -315,6 +340,58 @@ export const App: React.FC = () => {
           </div>
         ) : (
         <>
+        {hasSession && currentUser && currentUser.role !== 'buyer' && (
+          <div className="portal-switcher-bar" role="navigation" aria-label="Portal Switcher">
+            {(currentUser.role === 'owner' || currentUser.role === 'admin') && (
+              <button
+                type="button"
+                className={`portal-switch-pill ${(effectiveRoleView === 'owner' || effectiveRoleView === 'admin') && activePage !== 'admin-accounts' && activePage !== 'admin-deposits' ? 'is-active' : ''}`}
+                onClick={() => navigatePortal('admin-overview')}
+              >
+                Admin Control
+              </button>
+            )}
+            <button
+              type="button"
+              className={`portal-switch-pill ${effectiveRoleView === 'reseller' && activePage !== 'add-balance' ? 'is-active' : ''}`}
+              onClick={() => navigatePortal('dashboard')}
+            >
+              Reseller Credits &amp; Key Gen
+            </button>
+            <button
+              type="button"
+              className={`portal-switch-pill ${activePage === 'add-balance' ? 'is-active' : ''}`}
+              onClick={() => navigatePortal('add-balance')}
+            >
+              Add Balance (Tiers)
+            </button>
+            {(currentUser.role === 'owner' || currentUser.role === 'admin') && (
+              <button
+                type="button"
+                className={`portal-switch-pill ${activePage === 'admin-accounts' ? 'is-active' : ''}`}
+                onClick={() => navigatePortal('admin-accounts')}
+              >
+                Accounts &amp; Wallets ({data.accounts.length})
+              </button>
+            )}
+            {(currentUser.role === 'owner' || currentUser.role === 'admin') && (
+              <button
+                type="button"
+                className={`portal-switch-pill ${activePage === 'admin-deposits' ? 'is-active' : ''}`}
+                onClick={() => navigatePortal('admin-deposits')}
+              >
+                Deposit Queue{pendingDeposits + pendingOrders > 0 ? ` (${pendingDeposits + pendingOrders})` : ''}
+              </button>
+            )}
+            <button
+              type="button"
+              className={`portal-switch-pill ${effectiveRoleView === 'buyer' ? 'is-active' : ''}`}
+              onClick={() => navigatePortal('buyer-store')}
+            >
+              Storefront
+            </button>
+          </div>
+        )}
         {/* Public Showcase / Authenticated Buyer Checkout Views */}
         {activePage === 'buyer-store' && (
           <BuyerStoreView
@@ -579,7 +656,7 @@ export const App: React.FC = () => {
                     notify('error', err instanceof Error ? err.message : 'Supplier sync failed');
                   }
                 }}
-                onNavigate={setActivePage}
+                onNavigate={navigatePortal}
               />
             )}
 

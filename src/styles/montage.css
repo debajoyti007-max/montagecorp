@@ -1241,3 +1241,40 @@ a:focus-visible {
 .skeleton-line.w80 {
   width: 80%;
 }
+
+.portal-switcher-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 0 0 14px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.portal-switch-pill {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid var(--hairline);
+  background: var(--bg-panel);
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.portal-switch-pill:hover {
+  color: var(--ink);
+  border-color: var(--accent-border);
+}
+
+.portal-switch-pill.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-strong);
+  color: var(--ink);
+}

@@ -98,17 +98,29 @@ export const AdminOverviewView: React.FC<{
       </div>
 
       <div className="quick-actions">
-        <button type="button" className="btn-primary" onClick={() => onNavigate('admin-catalog')}>
+        <button type="button" className="btn-primary" onClick={() => onNavigate('admin-accounts')}>
+          <UsersIcon size={15} />
+          <span>Wallets &amp; Credits ({accounts.length})</span>
+        </button>
+        <button type="button" className="btn-emerald" style={{ height: 46 }} onClick={() => onNavigate('dashboard')}>
+          <PlusIcon size={15} />
+          <span>Credit &amp; Key Portal</span>
+        </button>
+        <button type="button" className="btn-ghost" style={{ height: 46, justifyContent: 'center' }} onClick={() => onNavigate('admin-deposits')}>
+          <PlusIcon size={15} />
+          <span>Deposit Queue{pendingCount > 0 ? ` (${pendingCount})` : ''}</span>
+        </button>
+        <button type="button" className="btn-ghost" style={{ height: 46, justifyContent: 'center' }} onClick={() => onNavigate('admin-catalog')}>
           <KeyIcon size={15} />
           <span>Catalog ({productsCount})</span>
         </button>
-        <button type="button" className="btn-emerald" style={{ height: 46 }} onClick={handleSync} disabled={syncing}>
+        <button type="button" className="btn-ghost" style={{ height: 46, justifyContent: 'center' }} onClick={handleSync} disabled={syncing}>
           <PlusIcon size={15} />
-          <span>{syncing ? 'Syncing Supplier...' : 'Sync Supplier'}</span>
+          <span>{syncing ? 'Syncing...' : 'Sync Supplier'}</span>
         </button>
-        <button type="button" className="btn-ghost" style={{ height: 46, justifyContent: 'center' }} onClick={() => onNavigate('admin-accounts')}>
-          <UsersIcon size={15} />
-          <span>Accounts ({accounts.length})</span>
+        <button type="button" className="btn-ghost" style={{ height: 46, justifyContent: 'center' }} onClick={() => onNavigate('admin-settings')}>
+          <CodeIcon size={15} />
+          <span>Gateway &amp; UPI</span>
         </button>
       </div>
 
@@ -223,6 +235,11 @@ export const AdminAccountsView: React.FC<{
       </div>
 
       <div className="cyber-frame">
+        {filtered.length === 0 ? (
+          <div style={{ textAlign: 'center', padding: '24px 12px', color: 'var(--ink-muted)', fontSize: 13 }}>
+            No reseller, admin, or buyer accounts yet. Click <strong style={{ color: '#49e6a8' }}>+ Create Account</strong> above to add a Reseller with starting credits, discount %, and product permissions.
+          </div>
+        ) : (
         <div className="data-list">
           {filtered.map((acc) => (
             <div key={acc.id} className="data-row">
@@ -247,7 +264,7 @@ export const AdminAccountsView: React.FC<{
                 <span className="mono-code tabular" style={{ fontWeight: 700, color: 'var(--accent-strong)', marginRight: 4 }}>
                   ${Number(acc.balanceUsd || 0).toFixed(2)}
                 </span>
-                <button type="button" className="btn-ghost" onClick={() => setBalanceTarget(acc)}>Balance</button>
+                <button type="button" className="btn-ghost" onClick={() => setBalanceTarget(acc)}>Edit Credits</button>
                 {acc.role !== 'owner' && (isRootOwner || acc.role === 'reseller') && (
                   <button
                     type="button"
@@ -275,6 +292,7 @@ export const AdminAccountsView: React.FC<{
             </div>
           ))}
         </div>
+        )}
       </div>
 
       <CreateAccountModal
