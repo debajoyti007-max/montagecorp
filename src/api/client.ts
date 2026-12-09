@@ -222,7 +222,7 @@ export const portalApi = {
     username: string;
     email: string;
     password: string;
-    role: 'reseller' | 'admin';
+    role: 'reseller' | 'admin' | 'buyer';
     initialBalanceUsd: number;
     permissions: AccountPermissions;
     discountPercent?: number;
@@ -367,10 +367,21 @@ export const portalApi = {
     buyerEmail: string;
     method: string;
     paymentRef?: string;
-  }): Promise<{ order: BuyerOrderRecord; checkoutUrl?: string }> {
+  }): Promise<{ order: BuyerOrderRecord; checkoutUrl?: string; remainingBalanceUsd?: number }> {
     return apiRequest('/api/buyer/public', {
       method: 'POST',
       body: JSON.stringify({ action: 'order', ...payload })
+    });
+  },
+
+  submitBuyerDeposit(payload: {
+    tier: DepositTier;
+    method: string;
+    utr?: string;
+  }): Promise<{ success: boolean; paymentId: string; status: string; checkoutUrl?: string }> {
+    return apiRequest('/api/buyer/public', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'deposit', ...payload })
     });
   },
 

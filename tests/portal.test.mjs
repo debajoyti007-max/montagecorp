@@ -4,13 +4,16 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  BUYER_DEPOSIT_TIERS,
   computeDepositAmounts,
+  DEFAULT_BUYER_PERMISSIONS,
   DEFAULT_SELLER_PERMISSIONS,
   DEPOSIT_TIERS,
   isValidUpiVpa,
   mapPermissionsFromDb,
   normalizeProductVariants,
   resolveTierForDeposit,
+  sanitizeBuyerPermissions,
   sanitizePermissions,
   sanitizePrefix
 } from '../.api-dist/_lib/portalConfig.js';
@@ -1096,5 +1099,274 @@ test('GET /api/portal/public returns edge-cacheable public showcase payload with
     globalThis.fetch = prevFetch;
     restoreEnv('SUPABASE_URL', prevUrl);
     restoreEnv('SUPABASE_SECRET_KEY', prevKey);
+  }
+});
+
+test('Buyer permissions mapping isolates reseller-only flags and resolves 1:1 BUYER_DEPOSIT_TIERS', () => {
+  assert.equal(DEFAULT_BUYER_PERMISSIONS.addBalance, true);
+  assert.equal(DEFAULT_BUYER_PERMISSIONS.generateKeys, true);
+  assert.equal(DEFAULT_BUYER_PERMISSIONS.apiAccess, false);
+  assert.equal(DEFAULT_BUYER_PERMISSIONS.subResellers, false);
+
+  const clamped = sanitizeBuyerPermissions({
+    ...DEFAULT_BUYER_PERMISSIONS,
+    addBalance: false,
+    apiAccess: true,
+    subResellers: true,
+    telegramBot: true,
+    resetKeys: true,
+    transactions: true
+  });
+  assert.equal(clamped._configured, true);
+  assert.equal(clamped.addBalance, false);
+  assert.equal(clamped.apiAccess, false);
+  assert.equal(clamped.subResellers, false);
+  assert.equal(clamped.telegramBot, false);
+  assert.equal(clamped.resetKeys, false);
+  assert.equal(clamped.transactions, false);
+
+  const legacyBuyer = mapPermissionsFromDb({}, 'buyer');
+  assert.equal(legacyBuyer.addBalance, true);
+  assert.equal(legacyBuyer.generateKeys, true);
+  assert.equal(legacyBuyer.apiAccess, false);
+
+  const configuredBuyer = mapPermissionsFromDb(
+    { _configured: true, addBalance: false, deposits: false, generateKeys: false, deviceReset: true, apiAccess: true },
+    'buyer'
+  );
+  assert.equal(configuredBuyer.addBalance, false);
+  assert.equal(configuredBuyer.generateKeys, false);
+  assert.equal(configuredBuyer.deviceReset, true);
+  assert.equal(configuredBuyer.apiAccess, false);
+
+  // Buyers cannot resolve reseller +200% bonus tiers, only 1:1 BUYER_DEPOSIT_TIERS
+  assert.equal(resolveTierForDeposit({ id: 'tier-1', payUsd: 1, creditUsd: 3 }, 'buyer'), null);
+  const buyerTier5 = resolveTierForDeposit({ id: 'buyer-tier-5', payUsd: 5, creditUsd: 999 }, 'buyer');
+  assert.ok(buyerTier5);
+  assert.equal(BUYER_DEPOSIT_TIERS.length, 6);
+  assert.equal(buyerTier5.payUsd, 5);
+  assert.equal(buyerTier5.creditUsd, 5);
+});
+
+test('Buyer credit deposits, WALLET instant key checkout, and permission enforcement', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevUrl = process.env.SUPABASE_URL;
+  const prevKey = process.env.SUPABASE_SECRET_KEY;
+  const prevSupUrl = process.env.SUPPLIER_API_URL;
+  const prevSupTok = process.env.SUPPLIER_API_TOKEN;
+
+  process.env.SUPABASE_URL = 'https://mock-sb.supabase.co';
+  process.env.SUPABASE_SECRET_KEY = 'mock-secret-key-value';
+  process.env.SUPPLIER_API_URL = 'https://mock-supplier.example/api/v1';
+  process.env.SUPPLIER_API_TOKEN = 'mock-sup-tok';
+
+  let buyerBalance = 10;
+  let buyerPermissions = { ...DEFAULT_BUYER_PERMISSIONS, _configured: true };
+  let buyerDiscount = 20;
+  let insertedDeposit = null;
+  let insertedOrder = null;
+  let supplierCalls = 0;
+
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    const body = init?.body ? JSON.parse(String(init.body)) : null;
+
+    if (url.includes('/rest/v1/montage_sessions')) {
+      return new Response(
+        JSON.stringify([{ account_id: 'buyer-wallet-1', expires_at: new Date(Date.now() + 3600000).toISOString() }]),
+        { status: 200 }
+      );
+    }
+    if (url.includes('/rest/v1/montage_accounts')) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 'buyer-wallet-1',
+            username: 'wallet_buyer',
+            email: 'walletbuyer@example.com',
+            role: 'buyer',
+            balance_usd: buyerBalance,
+            uplink: 'self_signup',
+            status: 'ACTIVE',
+            permissions: buyerPermissions,
+            discount_percent: buyerDiscount,
+            allowed_products: [],
+            created_at: '2026-12-09T00:00:00Z'
+          }
+        ]),
+        { status: 200 }
+      );
+    }
+    if (url.includes('/rest/v1/montage_config')) {
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+    if (url.includes('/rest/v1/montage_products')) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 'sup-200001-beta',
+            name: 'Montage Apex Panel',
+            platform: 'PC',
+            version: '2.0.0',
+            download_url: 'https://example.com/dl',
+            status: 'ACTIVE',
+            supplier_product_id: 200001,
+            source: 'supplier',
+            variants: [{ id: 'dur-77', slot: '1 Day', days: 1, priceUsd: 5, supplierPriceUsd: 1.5, durationId: 77, stock: 10 }]
+          }
+        ]),
+        { status: 200 }
+      );
+    }
+    if (url.includes('/rest/v1/montage_buyer_orders?payment_ref=') || url.includes('/rest/v1/montage_deposits?utr=')) {
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+    if (url.includes('/rest/v1/montage_deposits') && init?.method === 'POST') {
+      insertedDeposit = body;
+      return new Response('', { status: 201 });
+    }
+    if (url.includes('/rest/v1/rpc/rpc_montage_reserve_mint')) {
+      const charged = Math.round(body.p_unit_price_usd * body.p_quantity * ((100 - buyerDiscount) / 100) * 100) / 100;
+      if (buyerBalance < charged) {
+        return new Response(JSON.stringify({ success: false, error: 'Insufficient balance.' }), { status: 200 });
+      }
+      buyerBalance = Math.round((buyerBalance - charged) * 100) / 100;
+      return new Response(
+        JSON.stringify({
+          success: true,
+          orderRef: body.p_idem_key || 'MC_ORD_MOCK',
+          totalCostUsd: charged,
+          supplierCostUsd: body.p_supplier_unit_cost_usd,
+          profitUsd: charged - body.p_supplier_unit_cost_usd,
+          remainingBalanceUsd: buyerBalance,
+          product: 'Montage Apex Panel',
+          plan: '1 Day'
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.endsWith('/generate_key.php')) {
+      supplierCalls += 1;
+      assert.equal(body.duration_id, 77);
+      return new Response(JSON.stringify({ ok: true, keys: ['BUYER-WALLET-KEY-101'] }), { status: 200 });
+    }
+    if (url.includes('/rest/v1/rpc/rpc_montage_finalize_mint')) {
+      return new Response(
+        JSON.stringify({
+          success: true,
+          keys: body.p_keys,
+          totalCostUsd: body.p_client_price_usd,
+          supplierCostUsd: body.p_supplier_cost_usd,
+          profitUsd: body.p_client_price_usd - body.p_supplier_cost_usd,
+          remainingBalanceUsd: buyerBalance,
+          product: body.p_product_name,
+          plan: body.p_plan_duration
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes('/rest/v1/montage_buyer_orders') && init?.method === 'POST') {
+      insertedOrder = body;
+      return new Response('', { status: 201 });
+    }
+    if (url.includes('/rest/v1/montage_activities') && init?.method === 'POST') {
+      return new Response('', { status: 201 });
+    }
+    throw new Error(`Unexpected fetch URL: ${url}`);
+  };
+
+  try {
+    // 1. Buyer credit deposit rejects reseller bonus tier
+    const badTierRes = await routerPost(
+      new Request('https://montage.test/api/router?route=buyer/public', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer buyer-tok' },
+        body: JSON.stringify({
+          action: 'deposit',
+          tier: { id: 'tier-1', payUsd: 1, creditUsd: 3 },
+          method: 'UPI',
+          utr: '439182736455'
+        })
+      })
+    );
+    assert.equal(badTierRes.status, 400);
+
+    // 2. Buyer credit deposit accepts 1:1 BUYER_DEPOSIT_TIERS
+    const goodDepRes = await routerPost(
+      new Request('https://montage.test/api/router?route=buyer/public', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer buyer-tok' },
+        body: JSON.stringify({
+          action: 'deposit',
+          tier: { id: 'buyer-tier-5', payUsd: 5, creditUsd: 99 },
+          method: 'UPI',
+          utr: '439182736455'
+        })
+      })
+    );
+    assert.equal(goodDepRes.status, 200);
+    assert.equal(insertedDeposit.pay_usd, 5);
+    assert.equal(insertedDeposit.credit_usd, 5);
+    assert.equal(insertedDeposit.status, 'PENDING');
+
+    // 3. WALLET checkout mints key immediately and deducts discounted wallet cost ($5 * 0.8 = $4 -> remaining $6)
+    const walletOrderRes = await routerPost(
+      new Request('https://montage.test/api/router?route=buyer/public', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer buyer-tok' },
+        body: JSON.stringify({
+          action: 'order',
+          productId: 'sup-200001-beta',
+          planSlot: '1 Day',
+          buyerEmail: 'walletbuyer@example.com',
+          method: 'WALLET'
+        })
+      })
+    );
+    assert.equal(walletOrderRes.status, 200);
+    const walletBody = await walletOrderRes.json();
+    assert.equal(walletBody.order.status, 'COMPLETED');
+    assert.equal(walletBody.order.key, 'BUYER-WALLET-KEY-101');
+    assert.equal(walletBody.remainingBalanceUsd, 6);
+    assert.equal(supplierCalls, 1);
+    assert.equal(insertedOrder.status, 'COMPLETED');
+    assert.equal(insertedOrder.license_key, 'BUYER-WALLET-KEY-101');
+
+    // 4. Revoking buyer permissions blocks deposit & WALLET checkout with 403
+    buyerPermissions = { ...DEFAULT_BUYER_PERMISSIONS, _configured: true, addBalance: false, deposits: false, generateKeys: false };
+    const blockedDepRes = await routerPost(
+      new Request('https://montage.test/api/router?route=buyer/public', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer buyer-tok' },
+        body: JSON.stringify({
+          action: 'deposit',
+          tier: { id: 'buyer-tier-1', payUsd: 1, creditUsd: 1 },
+          method: 'UPI',
+          utr: '439182736456'
+        })
+      })
+    );
+    assert.equal(blockedDepRes.status, 403);
+
+    const blockedWalletRes = await routerPost(
+      new Request('https://montage.test/api/router?route=buyer/public', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer buyer-tok' },
+        body: JSON.stringify({
+          action: 'order',
+          productId: 'sup-200001-beta',
+          planSlot: '1 Day',
+          buyerEmail: 'walletbuyer@example.com',
+          method: 'WALLET'
+        })
+      })
+    );
+    assert.equal(blockedWalletRes.status, 403);
+  } finally {
+    globalThis.fetch = prevFetch;
+    restoreEnv('SUPABASE_URL', prevUrl);
+    restoreEnv('SUPABASE_SECRET_KEY', prevKey);
+    restoreEnv('SUPPLIER_API_URL', prevSupUrl);
+    restoreEnv('SUPPLIER_API_TOKEN', prevSupTok);
   }
 });

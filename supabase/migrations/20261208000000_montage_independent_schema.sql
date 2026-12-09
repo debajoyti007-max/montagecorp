@@ -1315,16 +1315,17 @@ DECLARE
     v_token TEXT;
     v_exp TIMESTAMPTZ := now() + INTERVAL '14 days';
     v_perms JSONB := jsonb_build_object(
-        'generateKeys', false,
-        'keyHistory', false,
+        'generateKeys', true,
+        'keyHistory', true,
         'transactions', false,
         'telegramBot', false,
-        'addBalance', false,
-        'deposits', false,
+        'addBalance', true,
+        'deposits', true,
         'subResellers', false,
-        'deviceReset', false,
+        'deviceReset', true,
         'resetKeys', false,
-        'apiAccess', false
+        'apiAccess', false,
+        '_configured', true
     );
 BEGIN
     IF current_user NOT IN ('postgres', 'service_role', 'supabase_admin')

@@ -155,7 +155,7 @@ export const AdminAccountsView: React.FC<{
     username: string;
     email: string;
     password: string;
-    role: 'reseller' | 'admin';
+    role: 'reseller' | 'admin' | 'buyer';
     initialBalanceUsd: number;
     permissions: AccountPermissions;
     discountPercent?: number;
@@ -171,6 +171,7 @@ export const AdminAccountsView: React.FC<{
   onBanToggle: (username: string, action: 'BAN' | 'UNBAN') => Promise<void>;
 }> = ({ accounts, products, isRootOwner, onCreateAccount, onAdjustBalance, onUpdateAccess, onBanToggle }) => {
   const [search, setSearch] = useState('');
+  const [roleFilter, setRoleFilter] = useState<'ALL' | 'reseller' | 'buyer' | 'admin'>('ALL');
   const [createOpen, setCreateOpen] = useState(false);
   const [balanceTarget, setBalanceTarget] = useState<AccountRecord | null>(null);
   const [balanceAmount, setBalanceAmount] = useState('10');
@@ -182,9 +183,12 @@ export const AdminAccountsView: React.FC<{
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return accounts;
-    return accounts.filter((a) => a.username.toLowerCase().includes(q) || a.email.toLowerCase().includes(q));
-  }, [accounts, search]);
+    return accounts.filter((a) => {
+      if (roleFilter !== 'ALL' && a.role.toLowerCase() !== roleFilter) return false;
+      if (!q) return true;
+      return a.username.toLowerCase().includes(q) || a.email.toLowerCase().includes(q);
+    });
+  }, [accounts, search, roleFilter]);
 
   const handleBalanceSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -225,13 +229,35 @@ export const AdminAccountsView: React.FC<{
       </div>
 
       <div className="cyber-frame" style={{ marginBottom: 14 }}>
-        <input
-          type="text"
-          className="text-input"
-          placeholder="Search username or email..."
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
+        <div className="grid-2" style={{ alignItems: 'center' }}>
+          <input
+            type="text"
+            className="text-input"
+            placeholder="Search username or email..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {(['ALL', 'reseller', 'buyer', 'admin'] as const).map((r) => (
+              <button
+                key={r}
+                type="button"
+                className="btn-ghost"
+                style={{
+                  height: 36,
+                  padding: '0 10px',
+                  fontSize: 12,
+                  textTransform: 'capitalize',
+                  borderColor: roleFilter === r ? 'var(--accent-strong)' : undefined,
+                  background: roleFilter === r ? 'var(--accent-soft)' : undefined
+                }}
+                onClick={() => setRoleFilter(r)}
+              >
+                {r === 'ALL' ? 'All' : `${r}s`}
+              </button>
+            ))}
+          </div>
+        </div>
       </div>
 
       <div className="cyber-frame">
@@ -265,7 +291,7 @@ export const AdminAccountsView: React.FC<{
                   ${Number(acc.balanceUsd || 0).toFixed(2)}
                 </span>
                 <button type="button" className="btn-ghost" onClick={() => setBalanceTarget(acc)}>Edit Credits</button>
-                {acc.role !== 'owner' && (isRootOwner || acc.role === 'reseller') && (
+                {acc.role !== 'owner' && (isRootOwner || acc.role === 'reseller' || acc.role === 'buyer') && (
                   <button
                     type="button"
                     className="btn-ghost"
@@ -298,6 +324,7 @@ export const AdminAccountsView: React.FC<{
       <CreateAccountModal
         open={createOpen}
         allowAdminRole={isRootOwner}
+        allowBuyerRole
         allowDiscount
         products={products.filter((p) => p.status !== 'INACTIVE')}
         onCreate={onCreateAccount}
@@ -360,18 +387,34 @@ export const AdminAccountsView: React.FC<{
                 onChange={(e) => setDiscountDraft(e.target.value)}
               />
             </div>
-            <div className="field-label" style={{ marginBottom: 6 }}><span>PERMISSIONS</span></div>
+            <div className="field-label" style={{ marginBottom: 6 }}>
+              <span>{permTarget.role === 'buyer' ? 'BUYER PERMISSIONS' : 'PERMISSIONS'}</span>
+            </div>
             <div className="perm-grid" style={{ marginBottom: 14 }}>
-              {(Object.keys(permDraft) as (keyof AccountPermissions)[]).map((k) => (
-                <label key={k} className={`perm-tile ${permDraft[k] ? 'is-checked' : ''}`}>
-                  <input
-                    type="checkbox"
-                    checked={permDraft[k]}
-                    onChange={() => setPermDraft((p) => (p ? { ...p, [k]: !p[k] } : p))}
-                  />
-                  <span>{k}</span>
-                </label>
-              ))}
+              {(Object.keys(permDraft) as (keyof AccountPermissions)[])
+                .filter((k) =>
+                  permTarget.role !== 'buyer' ||
+                  ['generateKeys', 'keyHistory', 'addBalance', 'deposits', 'deviceReset'].includes(k)
+                )
+                .map((k) => {
+                  const buyerNames: Partial<Record<keyof AccountPermissions, string>> = {
+                    generateKeys: 'Wallet Purchases',
+                    keyHistory: 'Order History',
+                    addBalance: 'Add Credits',
+                    deposits: 'Deposit Ledger',
+                    deviceReset: 'HWID Self-Reset'
+                  };
+                  return (
+                    <label key={k} className={`perm-tile ${permDraft[k] ? 'is-checked' : ''}`}>
+                      <input
+                        type="checkbox"
+                        checked={permDraft[k]}
+                        onChange={() => setPermDraft((p) => (p ? { ...p, [k]: !p[k] } : p))}
+                      />
+                      <span>{permTarget.role === 'buyer' && buyerNames[k] ? buyerNames[k] : k}</span>
+                    </label>
+                  );
+                })}
             </div>
             {products.length > 0 && (
               <>

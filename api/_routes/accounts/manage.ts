@@ -1,6 +1,7 @@
 import {
   DEFAULT_SELLER_PERMISSIONS,
   roundMoney,
+  sanitizeBuyerPermissions,
   sanitizePermissions,
   type AccountPermissions
 } from '../../_lib/portalConfig.js';
@@ -50,7 +51,7 @@ export async function POST(request: Request): Promise<Response> {
       username?: string;
       email?: string;
       password?: string;
-      role?: 'reseller' | 'admin';
+      role?: 'reseller' | 'admin' | 'buyer';
       initialBalanceUsd?: number;
       permissions?: AccountPermissions;
       discountPercent?: number;
@@ -72,12 +73,19 @@ export async function POST(request: Request): Promise<Response> {
         return errorResponse('Permission denied: Sub-seller creation is disabled.', 403);
       }
 
-      const requestedRole = body.role === 'admin' ? 'admin' : 'reseller';
+      const requestedRole =
+        body.role === 'admin' ? 'admin' : body.role === 'buyer' ? 'buyer' : 'reseller';
       if (requestedRole === 'admin' && actor.role !== 'owner') {
         return errorResponse('Only Owners can create Admin accounts.', 403);
       }
+      if (requestedRole === 'buyer' && !privileged) {
+        return errorResponse('Only Owner or Admin can create Buyer accounts directly.', 403);
+      }
 
-      const requestedPerms = sanitizePermissions(body.permissions ?? DEFAULT_SELLER_PERMISSIONS);
+      const requestedPerms =
+        requestedRole === 'buyer'
+          ? sanitizeBuyerPermissions(body.permissions)
+          : sanitizePermissions(body.permissions ?? DEFAULT_SELLER_PERMISSIONS);
       const effectivePerms =
         actor.role === 'reseller' ? clampResellerPermissions(requestedPerms, actor.permissions) : requestedPerms;
 
@@ -90,12 +98,12 @@ export async function POST(request: Request): Promise<Response> {
         effectiveAllowed = intersected.length > 0 ? intersected : [...actor.allowedProducts];
       }
 
-      const res = await sbRpc<{ success?: boolean; error?: string; username?: string }>('rpc_montage_create_account', {
+      const res = await sbRpc<{ success?: boolean; error?: string; username?: string; id?: string }>('rpc_montage_create_account', {
         p_actor_username: actor.username,
         p_username: typeof body.username === 'string' ? body.username.trim().toLowerCase() : '',
         p_password: typeof body.password === 'string' ? body.password : '',
         p_email: typeof body.email === 'string' ? body.email.trim() : '',
-        p_role: requestedRole,
+        p_role: requestedRole === 'admin' ? 'admin' : 'reseller',
         p_initial_balance: Math.max(0, roundMoney(Number(body.initialBalanceUsd) || 0)),
         p_permissions: effectivePerms,
         p_discount_percent: effectiveDisc,
@@ -105,7 +113,20 @@ export async function POST(request: Request): Promise<Response> {
       if (!res?.success) {
         return errorResponse(res?.error || 'Failed creating account.', 400);
       }
-      return jsonResponse({ success: true, username: res.username });
+
+      if (requestedRole === 'buyer' && res.id) {
+        await sbFetch(`/rest/v1/montage_accounts?id=eq.${encodeURIComponent(res.id)}`, {
+          method: 'PATCH',
+          headers: { Prefer: 'return=minimal' },
+          body: JSON.stringify({
+            role: 'buyer',
+            permissions: requestedPerms,
+            updated_at: new Date().toISOString()
+          })
+        });
+      }
+
+      return jsonResponse({ success: true, username: res.username, role: requestedRole });
     }
 
     if (body.type === 'permissions' || body.type === 'pricing') {
@@ -133,7 +154,10 @@ export async function POST(request: Request): Promise<Response> {
         updated_at: new Date().toISOString()
       };
       if (body.permissions) {
-        patchPayload.permissions = sanitizePermissions(body.permissions);
+        patchPayload.permissions =
+          targetRow.role.toLowerCase() === 'buyer'
+            ? sanitizeBuyerPermissions(body.permissions)
+            : sanitizePermissions(body.permissions);
       }
       if (body.discountPercent !== undefined) {
         patchPayload.discount_percent = Math.min(90, Math.max(0, roundMoney(Number(body.discountPercent) || 0)));

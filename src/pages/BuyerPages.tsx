@@ -2,12 +2,15 @@ import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'rea
 import { useEscapeKey } from '../utils/motion.ts';
 import type {
   BuyerOrderRecord,
+  DepositRecord,
+  DepositTier,
   PendingPurchaseIntent,
   ProductItem,
   SystemConfig,
   YoupiConfigPublic
 } from '../types/portal.ts';
 import { BoltIcon, CloseIcon, CopyIcon, HistoryIcon, KeyIcon, LockIcon } from '../components/Icons.tsx';
+import { WalletDepositSection } from '../components/WalletDepositSection.tsx';
 
 const UpiPaymentBox = lazy(() =>
   import('../components/UpiPaymentBox.tsx').then((m) => ({ default: m.UpiPaymentBox }))
@@ -20,6 +23,9 @@ export const BuyerStoreView: React.FC<{
   isAuthenticated: boolean;
   loading?: boolean;
   userEmail?: string;
+  userBalanceUsd?: number;
+  userDiscountPercent?: number;
+  canBuyWithCredits?: boolean;
   initialSelection?: PendingPurchaseIntent | null;
   onConsumeInitialSelection?: () => void;
   onRequireLogin: (intent: PendingPurchaseIntent) => void;
@@ -29,8 +35,9 @@ export const BuyerStoreView: React.FC<{
     buyerEmail: string;
     method: string;
     paymentRef?: string;
-  }) => Promise<{ order: BuyerOrderRecord; checkoutUrl?: string } | null>;
+  }) => Promise<{ order: BuyerOrderRecord; checkoutUrl?: string; remainingBalanceUsd?: number } | null>;
   onNavigateOrders?: () => void;
+  onNavigateWallet?: () => void;
   onNotify: (kind: 'success' | 'error' | 'info', msg: string) => void;
 }> = ({
   products,
@@ -39,11 +46,15 @@ export const BuyerStoreView: React.FC<{
   isAuthenticated,
   loading = false,
   userEmail = '',
+  userBalanceUsd = 0,
+  userDiscountPercent = 0,
+  canBuyWithCredits = true,
   initialSelection,
   onConsumeInitialSelection,
   onRequireLogin,
   onPlaceOrder,
   onNavigateOrders,
+  onNavigateWallet,
   onNotify
 }) => {
   const active = useMemo(() => products.filter((p) => p.status === 'ACTIVE'), [products]);
@@ -53,12 +64,18 @@ export const BuyerStoreView: React.FC<{
   const [selected, setSelected] = useState<{ product: ProductItem; planSlot: string; priceUsd: number } | null>(null);
   const [email, setEmail] = useState(userEmail);
   const [refId, setRefId] = useState('');
-  const [method, setMethod] = useState<'YOUPI_UPI' | 'UPI' | 'USDT (TRC20)'>(
+  const [method, setMethod] = useState<'WALLET' | 'YOUPI_UPI' | 'UPI' | 'USDT (TRC20)'>(
     youpi?.enabled ? 'YOUPI_UPI' : 'UPI'
   );
   const [receipt, setReceipt] = useState<BuyerOrderRecord | null>(null);
   const [checkoutUrl, setCheckoutUrl] = useState('');
   const [busy, setBusy] = useState(false);
+
+  const discountFactor =
+    isAuthenticated && userDiscountPercent > 0 ? (100 - Math.min(90, Math.max(0, userDiscountPercent))) / 100 : 1;
+  const effPriceUsd = selected ? Math.round(selected.priceUsd * discountFactor * 100) / 100 : 0;
+  const effPriceInr = Math.max(1, Math.round(effPriceUsd * Math.max(1, system.usdtToInrRate)));
+  const hasEnoughCredits = isAuthenticated && canBuyWithCredits && userBalanceUsd >= effPriceUsd;
 
   const popupRef = useRef<HTMLDivElement | null>(null);
   useEscapeKey(Boolean(popupProduct), () => setPopupProduct(null));
@@ -81,11 +98,19 @@ export const BuyerStoreView: React.FC<{
     const prod = active.find((p) => p.id === initialSelection.productId);
     const variant = prod?.variants.find((v) => v.slot === initialSelection.planSlot) ?? prod?.variants[0];
     if (prod && variant) {
+      const initEffPrice = Math.round(variant.priceUsd * discountFactor * 100) / 100;
+      setMethod(
+        canBuyWithCredits && userBalanceUsd >= initEffPrice
+          ? 'WALLET'
+          : youpi?.enabled
+            ? 'YOUPI_UPI'
+            : 'UPI'
+      );
       setSelected({ product: prod, planSlot: variant.slot, priceUsd: variant.priceUsd });
       setPopupProduct(null);
     }
     onConsumeInitialSelection?.();
-  }, [isAuthenticated, initialSelection, active, onConsumeInitialSelection]);
+  }, [isAuthenticated, initialSelection, active, onConsumeInitialSelection, canBuyWithCredits, userBalanceUsd, discountFactor, youpi?.enabled]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -106,6 +131,14 @@ export const BuyerStoreView: React.FC<{
       });
       return;
     }
+    const planEffPrice = Math.round(priceUsd * discountFactor * 100) / 100;
+    setMethod(
+      canBuyWithCredits && userBalanceUsd >= planEffPrice
+        ? 'WALLET'
+        : youpi?.enabled
+          ? 'YOUPI_UPI'
+          : 'UPI'
+    );
     setPopupProduct(null);
     setSelected({ product: prod, planSlot: slot, priceUsd });
   };
@@ -121,6 +154,16 @@ export const BuyerStoreView: React.FC<{
       });
       return;
     }
+    if (method === 'WALLET') {
+      if (!canBuyWithCredits) {
+        onNotify('error', 'Wallet credit purchases are disabled on your account.');
+        return;
+      }
+      if (userBalanceUsd < effPriceUsd) {
+        onNotify('error', `Insufficient wallet credits ($${userBalanceUsd.toFixed(2)} available, need $${effPriceUsd.toFixed(2)}).`);
+        return;
+      }
+    }
     setBusy(true);
     try {
       const res = await onPlaceOrder({
@@ -128,7 +171,7 @@ export const BuyerStoreView: React.FC<{
         planSlot: selected.planSlot,
         buyerEmail: email,
         method,
-        ...(method !== 'YOUPI_UPI' ? { paymentRef: refId } : {})
+        ...(method !== 'YOUPI_UPI' && method !== 'WALLET' ? { paymentRef: refId } : {})
       });
       if (res) {
         setReceipt(res.order);
@@ -388,7 +431,7 @@ export const BuyerStoreView: React.FC<{
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                       <span className="mono-code tabular" style={{ fontWeight: 700, color: 'var(--accent-strong)' }}>
-                        ${v.priceUsd.toFixed(2)} · ₹{(v.priceUsd * system.usdtToInrRate).toFixed(0)}
+                        ${(Math.round(v.priceUsd * discountFactor * 100) / 100).toFixed(2)} · ₹{Math.max(1, Math.round(v.priceUsd * discountFactor * system.usdtToInrRate))}
                       </span>
                       <button
                         type="button"
@@ -433,9 +476,31 @@ export const BuyerStoreView: React.FC<{
               <div className="summary-row">
                 <span className="label">Total:</span>
                 <span className="val amber tabular">
-                  ${selected.priceUsd.toFixed(2)} USDT · ₹{(selected.priceUsd * system.usdtToInrRate).toFixed(0)}
+                  {discountFactor < 1 && (
+                    <span style={{ textDecoration: 'line-through', color: 'var(--ink-dim)', marginRight: 6 }}>
+                      ${selected.priceUsd.toFixed(2)}
+                    </span>
+                  )}
+                  ${effPriceUsd.toFixed(2)} USDT · ₹{effPriceInr}
+                  {discountFactor < 1 ? ` (-${userDiscountPercent}%)` : ''}
                 </span>
               </div>
+              {method === 'WALLET' && (
+                <>
+                  <div className="summary-row">
+                    <span className="label">Wallet Balance:</span>
+                    <span className="val cyan tabular">${userBalanceUsd.toFixed(2)}</span>
+                  </div>
+                  <div className="summary-row">
+                    <span className="label">After Purchase:</span>
+                    <span className="val tabular" style={{ color: hasEnoughCredits ? '#49e6a8' : '#fda4af' }}>
+                      {hasEnoughCredits
+                        ? `$${(userBalanceUsd - effPriceUsd).toFixed(2)}`
+                        : `Need +$${(effPriceUsd - userBalanceUsd).toFixed(2)}`}
+                    </span>
+                  </div>
+                </>
+              )}
               {method === 'USDT (TRC20)' && (
                 <div className="summary-row">
                   <span className="label">Pay To:</span>
@@ -451,8 +516,8 @@ export const BuyerStoreView: React.FC<{
                 <UpiPaymentBox
                   upiId={system.upiId}
                   payeeName={system.brandName || 'MONTAGE CORPORATION'}
-                  amountInr={Math.max(1, Math.round(selected.priceUsd * Math.max(1, system.usdtToInrRate)))}
-                  amountUsd={selected.priceUsd}
+                  amountInr={effPriceInr}
+                  amountUsd={effPriceUsd}
                   itemTitle={`${selected.product.name} · ${selected.planSlot}`}
                   onNotify={onNotify}
                 />
@@ -469,15 +534,58 @@ export const BuyerStoreView: React.FC<{
               <select
                 className="text-input"
                 value={method}
-                onChange={(e) => setMethod(e.target.value as 'YOUPI_UPI' | 'UPI' | 'USDT (TRC20)')}
+                onChange={(e) => setMethod(e.target.value as 'WALLET' | 'YOUPI_UPI' | 'UPI' | 'USDT (TRC20)')}
               >
+                {isAuthenticated && canBuyWithCredits && (
+                  <option value="WALLET">
+                    Wallet Credits (${userBalanceUsd.toFixed(2)}){hasEnoughCredits ? ' · Instant Key' : ' · Insufficient'}
+                  </option>
+                )}
                 {youpi?.enabled && <option value="YOUPI_UPI">YouPI Automated UPI QR (Instant Gateway)</option>}
                 <option value="UPI">PhonePe / UPI Dynamic QR (Custom per Item)</option>
                 <option value="USDT (TRC20)">USDT (TRC20)</option>
               </select>
             </div>
 
-            {method !== 'YOUPI_UPI' ? (
+            {method === 'WALLET' ? (
+              hasEnoughCredits ? (
+                <div style={{ fontSize: 12, color: '#49e6a8', marginBottom: 14 }}>
+                  Instant checkout: deducts ${effPriceUsd.toFixed(2)} from your wallet credits and delivers your license key immediately.
+                </div>
+              ) : (
+                <div
+                  style={{
+                    fontSize: 12,
+                    color: '#fda4af',
+                    marginBottom: 14,
+                    padding: '10px 12px',
+                    borderRadius: 10,
+                    background: 'rgba(244, 63, 94, 0.1)',
+                    border: '1px solid rgba(244, 63, 94, 0.35)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    flexWrap: 'wrap'
+                  }}
+                >
+                  <span>Insufficient credits (${userBalanceUsd.toFixed(2)} / ${effPriceUsd.toFixed(2)}).</span>
+                  {onNavigateWallet && (
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      style={{ height: 28, padding: '0 10px', fontSize: 11 }}
+                      onClick={() => {
+                        setSelected(null);
+                        onNavigateWallet();
+                      }}
+                    >
+                      Top Up Wallet
+                    </button>
+                  )}
+                </div>
+              )
+            ) : method !== 'YOUPI_UPI' ? (
               <div className="field-group">
                 <label className="field-label">
                   {method === 'UPI' ? '12-DIGIT UTR / UPI TRANSACTION REFERENCE' : 'TX HASH'}
@@ -493,16 +601,26 @@ export const BuyerStoreView: React.FC<{
               </div>
             ) : (
               <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginBottom: 14 }}>
-                You will be redirected to YouPI-PG Checkout to scan the live UPI QR for ₹{(selected.priceUsd * system.usdtToInrRate).toFixed(0)}.
+                You will be redirected to YouPI-PG Checkout to scan the live UPI QR for ₹{effPriceInr}.
               </div>
             )}
 
-            <button type="submit" className="btn-emerald" disabled={busy}>
+            <button
+              type="submit"
+              className="btn-emerald"
+              disabled={busy || (method === 'WALLET' && !hasEnoughCredits)}
+            >
               {busy
-                ? 'Preparing Checkout...'
-                : method === 'YOUPI_UPI'
-                  ? `Pay ₹${(selected.priceUsd * system.usdtToInrRate).toFixed(0)} via YouPI UPI`
-                  : 'Submit Payment Reference'}
+                ? method === 'WALLET'
+                  ? 'Minting License Key...'
+                  : 'Preparing Checkout...'
+                : method === 'WALLET'
+                  ? hasEnoughCredits
+                    ? `Buy Instantly ($${effPriceUsd.toFixed(2)})`
+                    : 'Insufficient Wallet Credits'
+                  : method === 'YOUPI_UPI'
+                    ? `Pay ₹${effPriceInr} via YouPI UPI`
+                    : 'Submit Payment Reference'}
             </button>
           </form>
         </div>
@@ -795,5 +913,44 @@ export const BuyerOrdersView: React.FC<{
         </div>
       </div>
     </div>
+  );
+};
+
+export const BuyerWalletView: React.FC<{
+  balanceUsd: number;
+  tiers: DepositTier[];
+  system: SystemConfig;
+  youpi?: YoupiConfigPublic;
+  deposits: DepositRecord[];
+  canAddCredits?: boolean;
+  onSubmitDeposit: (payload: { tier: DepositTier; method: string; utr?: string }) => Promise<{ checkoutUrl?: string } | boolean>;
+  onNotify?: (kind: 'success' | 'error' | 'info', msg: string) => void;
+}> = ({ balanceUsd, tiers, system, youpi, deposits, canAddCredits = true, onSubmitDeposit, onNotify }) => {
+  if (!canAddCredits) {
+    return (
+      <div className="narrow-shell">
+        <div className="cyber-frame" style={{ borderColor: 'rgba(244, 63, 94, 0.35)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, color: '#fda4af', fontWeight: 700, fontSize: 14 }}>
+            <LockIcon size={16} />
+            <span>Wallet Top-Up Disabled</span>
+          </div>
+          <p style={{ margin: '8px 0 0', fontSize: 13, color: 'var(--ink-muted)' }}>
+            Your account permission does not allow self-service credit deposits. Contact your admin to add credits or enable top-ups.
+          </p>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <WalletDepositSection
+      title="WALLET & CREDITS"
+      balanceUsd={balanceUsd}
+      tiers={tiers}
+      system={system}
+      youpi={youpi}
+      deposits={deposits}
+      onSubmitDeposit={onSubmitDeposit}
+      onNotify={onNotify}
+    />
   );
 };

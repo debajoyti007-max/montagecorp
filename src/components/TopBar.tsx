@@ -92,8 +92,14 @@ export const TopBar: React.FC<TopBarProps> = ({
             <span>STORE</span>
           </button>
         ) : roleView === 'buyer' ? (
-          <button type="button" className="wallet-pill" onClick={() => onNavigate('buyer-orders')}>
-            <span>@{username || 'BUYER'}</span>
+          <button
+            type="button"
+            className="wallet-pill tabular"
+            title={username ? `@${username}` : undefined}
+            onClick={() => onNavigate('buyer-wallet')}
+          >
+            <WalletIcon size={15} />
+            <span>${displayBalance.toFixed(2)}</span>
           </button>
         ) : roleView === 'owner' || roleView === 'admin' ? (
           <button type="button" className="wallet-pill" onClick={() => onNavigate('admin-overview')}>

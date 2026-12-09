@@ -1,4 +1,5 @@
 import {
+  BUYER_DEPOSIT_TIERS,
   DEFAULT_SHOP_BOT,
   DEFAULT_SYSTEM_CONFIG,
   DEPOSIT_TIERS,
@@ -103,13 +104,28 @@ export async function GET(request: Request): Promise<Response> {
 
     // Strict Buyer Portal payload — isolated from seller/admin finances and wholesale data
     if (actor.role === 'buyer') {
-      const buyerRows = await sbFetch<DbBuyerOrderRow[]>(
-        `/rest/v1/montage_buyer_orders?buyer_username=ilike.${encodeURIComponent(actor.username)}&select=id,buyer_username,buyer_email,product_name,plan_slot,amount_usd,amount_inr,method,youpi_payment_id,youpi_status,settlement_state,status,license_key,created_at&order=created_at.desc&limit=300`
-      );
+      const canUseDeposits = actor.permissions.addBalance || actor.permissions.deposits;
+      const encBuyer = encodeURIComponent(actor.username);
 
-      const pendingCheckoutKeys = (buyerRows ?? [])
-        .filter((o) => o.status === 'PENDING' && o.youpi_payment_id)
-        .map((o) => `youpi_checkout:${o.id}`);
+      const [buyerRows, buyerDepRows] = await Promise.all([
+        sbFetch<DbBuyerOrderRow[]>(
+          `/rest/v1/montage_buyer_orders?buyer_username=ilike.${encBuyer}&select=id,buyer_username,buyer_email,product_name,plan_slot,amount_usd,amount_inr,method,youpi_payment_id,youpi_status,settlement_state,status,license_key,created_at&order=created_at.desc&limit=300`
+        ),
+        canUseDeposits
+          ? sbFetch<DbDepositRow[]>(
+              `/rest/v1/montage_deposits?username=ilike.${encBuyer}&select=id,payment_id,username,pay_usd,credit_usd,payable_inr,method,utr,status,created_at&order=created_at.desc&limit=100`
+            )
+          : Promise.resolve([])
+      ]);
+
+      const pendingCheckoutKeys = [
+        ...(buyerRows ?? [])
+          .filter((o) => o.status === 'PENDING' && o.youpi_payment_id)
+          .map((o) => `youpi_checkout:${o.id}`),
+        ...(buyerDepRows ?? [])
+          .filter((d) => d.status === 'PENDING' && d.payment_id.startsWith('MC_DEP_'))
+          .map((d) => `youpi_checkout:${d.payment_id}`)
+      ];
 
       const ownedKeys = (buyerRows ?? [])
         .filter((o) => o.status === 'COMPLETED' && o.license_key && o.license_key !== 'PENDING_REVIEW')
@@ -153,6 +169,22 @@ export async function GET(request: Request): Promise<Response> {
         createdAt: o.created_at
       }));
 
+      const myDeposits = (buyerDepRows ?? []).map((d) => ({
+        id: d.id,
+        paymentId: d.payment_id,
+        username: d.username,
+        payUsd: roundMoney(Number(d.pay_usd) || 0),
+        creditUsd: roundMoney(Number(d.credit_usd) || 0),
+        payableInr: roundMoney(Number(d.payable_inr) || 0),
+        method: d.method,
+        utr: d.utr,
+        ...(d.status === 'PENDING' && checkoutUrlMap.has(d.payment_id)
+          ? { checkoutUrl: checkoutUrlMap.get(d.payment_id) }
+          : {}),
+        status: d.status as 'PENDING' | 'COMPLETED' | 'REJECTED',
+        createdAt: d.created_at
+      }));
+
       const myKeys = (ownedLicenseRows ?? []).map((lic) => ({
         id: lic.id,
         key: lic.license_key,
@@ -172,32 +204,40 @@ export async function GET(request: Request): Promise<Response> {
         createdAt: lic.created_at
       }));
 
+      const visibleBuyerProducts = stripSupplierMarginsForPublic(
+        products.filter(
+          (p) =>
+            p.status !== 'INACTIVE' &&
+            (actor.allowedProducts.length === 0 || actor.allowedProducts.includes(p.id))
+        )
+      );
+
       return jsonResponse({
         user: {
           id: actor.id,
           username: actor.username,
           email: actor.email,
           role: actor.role,
-          balanceUsd: 0,
+          balanceUsd: actor.balanceUsd,
           uplink: actor.uplink,
           status: actor.status,
           permissions: actor.permissions,
-          discountPercent: 0,
-          allowedProducts: [],
+          discountPercent: actor.discountPercent,
+          allowedProducts: actor.allowedProducts,
           apiKey: ''
         },
         roleView: 'buyer',
         needsOwnerSetup: false,
-        products: stripSupplierMarginsForPublic(products.filter((p) => p.status !== 'INACTIVE')),
+        products: visibleBuyerProducts,
         keys: myKeys,
         activities: [],
-        deposits: [],
+        deposits: myDeposits,
         accounts: [],
         buyerOrders: myOrders,
         shopBot: { ...DEFAULT_SHOP_BOT },
         system: hydratedSystem,
         youpi: safeYoupiPublic,
-        depositTiers: DEPOSIT_TIERS
+        depositTiers: BUYER_DEPOSIT_TIERS
       });
     }
 
@@ -274,7 +314,7 @@ export async function GET(request: Request): Promise<Response> {
               id: a.id,
               username: a.username,
               email: a.email ?? '',
-              role: String(a.role || 'reseller').toLowerCase() as 'owner' | 'admin' | 'reseller',
+              role: String(a.role || 'reseller').toLowerCase() as 'owner' | 'admin' | 'reseller' | 'buyer',
               balanceUsd: roundMoney(Number(a.balance_usd) || 0),
               uplink: a.uplink || 'system',
               status: (String(a.status || 'ACTIVE').toUpperCase() === 'BANNED' ? 'BANNED' : 'ACTIVE') as

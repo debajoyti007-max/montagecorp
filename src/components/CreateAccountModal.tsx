@@ -7,6 +7,7 @@ import { CloseIcon } from './Icons.tsx';
 interface CreateAccountModalProps {
   open: boolean;
   allowAdminRole: boolean;
+  allowBuyerRole?: boolean;
   allowDiscount?: boolean;
   maxDiscountPercent?: number;
   actorPermissions?: AccountPermissions;
@@ -15,7 +16,7 @@ interface CreateAccountModalProps {
     username: string;
     email: string;
     password: string;
-    role: 'reseller' | 'admin';
+    role: 'reseller' | 'admin' | 'buyer';
     initialBalanceUsd: number;
     permissions: AccountPermissions;
     discountPercent?: number;
@@ -24,15 +25,23 @@ interface CreateAccountModalProps {
   onClose: () => void;
 }
 
-const PERMISSION_LABELS: { key: keyof AccountPermissions; label: string }[] = [
-  { key: 'generateKeys', label: 'Generate Keys' },
-  { key: 'keyHistory', label: 'Key History' },
+const BUYER_PERM_KEYS = new Set<keyof AccountPermissions>([
+  'generateKeys',
+  'keyHistory',
+  'addBalance',
+  'deposits',
+  'deviceReset'
+]);
+
+const PERMISSION_LABELS: { key: keyof AccountPermissions; label: string; buyerLabel?: string }[] = [
+  { key: 'generateKeys', label: 'Generate Keys', buyerLabel: 'Buy with Wallet Credits' },
+  { key: 'keyHistory', label: 'Key History', buyerLabel: 'Orders & Keys History' },
   { key: 'transactions', label: 'Transactions' },
   { key: 'telegramBot', label: 'Telegram Bot' },
-  { key: 'addBalance', label: 'Add Balance' },
-  { key: 'deposits', label: 'Deposits' },
+  { key: 'addBalance', label: 'Add Balance', buyerLabel: 'Add Wallet Credits' },
+  { key: 'deposits', label: 'Deposits', buyerLabel: 'View Deposit Ledger' },
   { key: 'subResellers', label: 'Sub-Sellers' },
-  { key: 'deviceReset', label: 'Device Reset' },
+  { key: 'deviceReset', label: 'Device Reset', buyerLabel: 'HWID Self-Reset' },
   { key: 'resetKeys', label: 'Reset Keys' },
   { key: 'apiAccess', label: 'API Access' }
 ];
@@ -56,6 +65,7 @@ function initialPermsForActor(actorPermissions?: AccountPermissions): AccountPer
 export const CreateAccountModal: React.FC<CreateAccountModalProps> = ({
   open,
   allowAdminRole,
+  allowBuyerRole = false,
   allowDiscount = false,
   maxDiscountPercent = 90,
   actorPermissions,
@@ -66,7 +76,7 @@ export const CreateAccountModal: React.FC<CreateAccountModalProps> = ({
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [role, setRole] = useState<'reseller' | 'admin'>('reseller');
+  const [role, setRole] = useState<'reseller' | 'admin' | 'buyer'>('reseller');
   const [balance, setBalance] = useState('0');
   const [discountPercent, setDiscountPercent] = useState('0');
   const [allowedProducts, setAllowedProducts] = useState<string[]>([]);
@@ -121,9 +131,9 @@ export const CreateAccountModal: React.FC<CreateAccountModalProps> = ({
     }
   };
 
-  const visiblePermissions = actorPermissions
-    ? PERMISSION_LABELS.filter((item) => actorPermissions[item.key])
-    : PERMISSION_LABELS;
+  const visiblePermissions = (
+    actorPermissions ? PERMISSION_LABELS.filter((item) => actorPermissions[item.key]) : PERMISSION_LABELS
+  ).filter((item) => role !== 'buyer' || BUYER_PERM_KEYS.has(item.key));
 
   return (
     <div className="sheet-backdrop" onClick={onClose} role="presentation">
@@ -181,10 +191,30 @@ export const CreateAccountModal: React.FC<CreateAccountModalProps> = ({
           <select
             className="text-input"
             value={role}
-            disabled={!allowAdminRole}
-            onChange={(e) => setRole(e.target.value as 'reseller' | 'admin')}
+            disabled={!allowAdminRole && !allowBuyerRole}
+            onChange={(e) => {
+              const nextRole = e.target.value as 'reseller' | 'admin' | 'buyer';
+              setRole(nextRole);
+              if (nextRole === 'buyer') {
+                setPermissions({
+                  generateKeys: true,
+                  keyHistory: true,
+                  transactions: false,
+                  telegramBot: false,
+                  addBalance: true,
+                  deposits: true,
+                  subResellers: false,
+                  deviceReset: true,
+                  resetKeys: false,
+                  apiAccess: false
+                });
+              } else {
+                setPermissions(initialPermsForActor(actorPermissions));
+              }
+            }}
           >
-            <option value="reseller">Seller / Reseller</option>
+            <option value="reseller">Seller / Reseller (Bonus &amp; Bulk Keys)</option>
+            {allowBuyerRole && <option value="buyer">Buyer (1:1 Wallet Credits &amp; Store)</option>}
             {allowAdminRole && <option value="admin">Admin</option>}
           </select>
         </div>
@@ -220,10 +250,11 @@ export const CreateAccountModal: React.FC<CreateAccountModalProps> = ({
         <div className="perm-grid" style={{ marginBottom: products.length > 0 && allowDiscount ? 14 : 0 }}>
           {visiblePermissions.map((item) => {
             const checked = permissions[item.key];
+            const labelText = role === 'buyer' && item.buyerLabel ? item.buyerLabel : item.label;
             return (
               <label key={item.key} className={`perm-tile ${checked ? 'is-checked' : ''}`}>
                 <input type="checkbox" checked={checked} onChange={() => togglePerm(item.key)} />
-                <span>{item.label}</span>
+                <span>{labelText}</span>
               </label>
             );
           })}

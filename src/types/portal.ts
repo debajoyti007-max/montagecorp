@@ -17,6 +17,7 @@ export type NavPage =
   | 'admin-keys'
   | 'admin-settings'
   | 'buyer-store'
+  | 'buyer-wallet'
   | 'buyer-verify'
   | 'buyer-orders';
 
@@ -124,7 +125,7 @@ export interface AccountRecord {
   id: string;
   username: string;
   email: string;
-  role: 'owner' | 'admin' | 'reseller';
+  role: 'owner' | 'admin' | 'reseller' | 'buyer';
   balanceUsd: number;
   uplink: string;
   status: 'ACTIVE' | 'BANNED';

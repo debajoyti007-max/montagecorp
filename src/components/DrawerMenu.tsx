@@ -76,15 +76,31 @@ export const DrawerMenu: React.FC<DrawerMenuProps> = ({
 
   const buyerItems: { id: NavPage; label: string; icon: React.ReactNode; show: boolean }[] = [
     { id: 'buyer-store', label: 'Storefront Showcase', icon: <BoltIcon />, show: true },
-    { id: 'buyer-verify', label: 'Verify & Reset Key', icon: <KeyIcon />, show: true },
-    { id: 'buyer-orders', label: isAuthenticated ? 'My Orders & Keys' : 'Track Order (Login)', icon: <HistoryIcon />, show: true }
+    {
+      id: 'buyer-wallet',
+      label: 'Wallet & Add Credits',
+      icon: <PlusIcon />,
+      show: isAuthenticated && (isPrivileged || (perms?.addBalance ?? true) || (perms?.deposits ?? true))
+    },
+    {
+      id: 'buyer-verify',
+      label: 'Verify & Reset Key',
+      icon: <KeyIcon />,
+      show: isPrivileged || !isAuthenticated || (perms?.deviceReset ?? true)
+    },
+    {
+      id: 'buyer-orders',
+      label: isAuthenticated ? 'My Orders & Keys' : 'Track Order (Login)',
+      icon: <HistoryIcon />,
+      show: isPrivileged || !isAuthenticated || (perms?.keyHistory ?? true)
+    }
   ];
 
   const activeList =
     roleView === 'owner' || roleView === 'admin'
       ? adminItems
       : roleView === 'buyer'
-        ? buyerItems
+        ? buyerItems.filter((i) => i.show)
         : sellerItems.filter((i) => i.show);
 
   const availableViews: { id: PortalRole; label: string }[] = isPrivileged

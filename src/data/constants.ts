@@ -47,6 +47,15 @@ export const DEPOSIT_TIERS: DepositTier[] = [
   { id: 'tier-25', payUsd: 25, creditUsd: 77, bonusBadge: '+200%' }
 ];
 
+export const BUYER_DEPOSIT_TIERS: DepositTier[] = [
+  { id: 'buyer-tier-1', payUsd: 1, creditUsd: 1, bonusBadge: '1:1 WALLET' },
+  { id: 'buyer-tier-2', payUsd: 2, creditUsd: 2, bonusBadge: '1:1 WALLET' },
+  { id: 'buyer-tier-5', payUsd: 5, creditUsd: 5, bonusBadge: '1:1 WALLET' },
+  { id: 'buyer-tier-10', payUsd: 10, creditUsd: 10, bonusBadge: '1:1 WALLET' },
+  { id: 'buyer-tier-20', payUsd: 20, creditUsd: 20, bonusBadge: '1:1 WALLET' },
+  { id: 'buyer-tier-50', payUsd: 50, creditUsd: 50, bonusBadge: '1:1 WALLET' }
+];
+
 export const DEFAULT_SELLER_PERMISSIONS: AccountPermissions = {
   generateKeys: true,
   keyHistory: true,

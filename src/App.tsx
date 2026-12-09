@@ -2,8 +2,8 @@ import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { getSessionToken, portalApi, readPublicBootstrapCache } from './api/client.ts';
 import { DrawerMenu } from './components/DrawerMenu.tsx';
 import { TopBar } from './components/TopBar.tsx';
-import { defaultPageForRole, DEPOSIT_TIERS, THEME_PRESETS } from './data/constants.ts';
-import { BuyerOrdersView, BuyerStoreView, BuyerVerifyView } from './pages/BuyerPages.tsx';
+import { BUYER_DEPOSIT_TIERS, defaultPageForRole, DEPOSIT_TIERS, THEME_PRESETS } from './data/constants.ts';
+import { BuyerOrdersView, BuyerStoreView, BuyerVerifyView, BuyerWalletView } from './pages/BuyerPages.tsx';
 import type { NavPage, PendingPurchaseIntent, PortalBootstrapPayload, PortalRole, ThemeId } from './types/portal.ts';
 
 const loadAdmin = () => import('./pages/AdminPages.tsx');
@@ -146,25 +146,33 @@ export const App: React.FC = () => {
     void refreshPortal(false);
   }, [refreshPortal]);
 
-  // Handle YouPI-PG return redirect (?youpi_order=MC_ORD_... or ?youpi_deposit=MC_DEP_...)
+  // Handle YouPI-PG return redirect (?youpi_order=..., ?youpi_deposit=..., or ?youpi_buyer_deposit=...)
   useEffect(() => {
     if (loading || !data.user) return;
     const params = new URLSearchParams(window.location.search);
     const youpiOrder = params.get('youpi_order');
     const youpiDep = params.get('youpi_deposit');
+    const youpiBuyerDep = params.get('youpi_buyer_deposit');
     if (youpiOrder) {
       window.history.replaceState({}, '', window.location.pathname);
       void portalApi
         .syncYoupiOrder(youpiOrder)
         .then(async () => {
-          await refreshPortal(true);
+          await refreshPortal(true, true);
           setRoleView('buyer');
           setActivePage('buyer-orders');
           notify('info', `Checked YouPI status for ${youpiOrder}`);
         })
         .catch(() => {});
+    } else if (youpiBuyerDep) {
+      window.history.replaceState({}, '', window.location.pathname);
+      void refreshPortal(true, true);
+      setRoleView('buyer');
+      setActivePage('buyer-wallet');
+      notify('info', `Returned from YouPI credit deposit ${youpiBuyerDep}`);
     } else if (youpiDep) {
       window.history.replaceState({}, '', window.location.pathname);
+      void refreshPortal(true, true);
       setRoleView('reseller');
       setActivePage('add-balance');
       notify('info', `Returned from YouPI deposit ${youpiDep}`);
@@ -241,7 +249,12 @@ export const App: React.FC = () => {
         if (currentUser && currentUser.role !== 'buyer') {
           setRoleView('reseller');
         }
-      } else if (page === 'buyer-store' || page === 'buyer-verify' || page === 'buyer-orders') {
+      } else if (
+        page === 'buyer-store' ||
+        page === 'buyer-wallet' ||
+        page === 'buyer-verify' ||
+        page === 'buyer-orders'
+      ) {
         setRoleView('buyer');
       }
       setActivePage(page);
@@ -290,11 +303,11 @@ export const App: React.FC = () => {
         activeTheme={theme}
         alerts={data.activities.slice(0, 6).map((a) => ({ id: a.id, title: a.title, detail: a.details }))}
         onNavigate={(page) => {
-          if (!hasSession && page === 'buyer-orders') {
+          if (!hasSession && (page === 'buyer-orders' || page === 'buyer-wallet')) {
             openLoginWithIntent();
             return;
           }
-          setActivePage(page);
+          navigatePortal(page);
         }}
         onRequireLogin={() => openLoginWithIntent()}
         onSelectTheme={setTheme}
@@ -392,6 +405,40 @@ export const App: React.FC = () => {
             </button>
           </div>
         )}
+        {hasSession && currentUser && currentUser.role === 'buyer' && (
+          <div className="portal-switcher-bar" role="navigation" aria-label="Buyer Navigation">
+            <button
+              type="button"
+              className={`portal-switch-pill ${activePage === 'buyer-store' ? 'is-active' : ''}`}
+              onClick={() => navigatePortal('buyer-store')}
+            >
+              Storefront
+            </button>
+            {(currentUser.permissions.addBalance || currentUser.permissions.deposits) && (
+              <button
+                type="button"
+                className={`portal-switch-pill ${activePage === 'buyer-wallet' ? 'is-active' : ''}`}
+                onClick={() => navigatePortal('buyer-wallet')}
+              >
+                Wallet &amp; Credits (${currentUser.balanceUsd.toFixed(2)})
+              </button>
+            )}
+            <button
+              type="button"
+              className={`portal-switch-pill ${activePage === 'buyer-orders' ? 'is-active' : ''}`}
+              onClick={() => navigatePortal('buyer-orders')}
+            >
+              My Orders ({data.buyerOrders.length})
+            </button>
+            <button
+              type="button"
+              className={`portal-switch-pill ${activePage === 'buyer-verify' ? 'is-active' : ''}`}
+              onClick={() => navigatePortal('buyer-verify')}
+            >
+              Verify Key
+            </button>
+          </div>
+        )}
         {/* Public Showcase / Authenticated Buyer Checkout Views */}
         {activePage === 'buyer-store' && (
           <BuyerStoreView
@@ -401,6 +448,13 @@ export const App: React.FC = () => {
             isAuthenticated={hasSession}
             loading={loading}
             userEmail={currentUser?.email}
+            userBalanceUsd={currentUser?.balanceUsd ?? 0}
+            userDiscountPercent={currentUser?.discountPercent ?? 0}
+            canBuyWithCredits={
+              currentUser
+                ? currentUser.role === 'owner' || currentUser.role === 'admin' || currentUser.permissions.generateKeys
+                : false
+            }
             initialSelection={hasSession ? pendingPurchase : null}
             onConsumeInitialSelection={() => setPendingPurchase(null)}
             onRequireLogin={(intent) => openLoginWithIntent(intent)}
@@ -409,10 +463,20 @@ export const App: React.FC = () => {
                 const res = await portalApi.placeBuyerOrder(payload);
                 setData((prev) => ({
                   ...prev,
-                  buyerOrders: [res.order, ...prev.buyerOrders]
+                  buyerOrders: [res.order, ...prev.buyerOrders],
+                  ...(prev.user && typeof res.remainingBalanceUsd === 'number'
+                    ? { user: { ...prev.user, balanceUsd: res.remainingBalanceUsd } }
+                    : {})
                 }));
                 void refreshPortal(true, true);
-                notify('success', res.checkoutUrl ? 'Redirecting to YouPI Payment...' : 'Order submitted');
+                notify(
+                  'success',
+                  res.checkoutUrl
+                    ? 'Redirecting to YouPI Payment...'
+                    : res.order.status === 'COMPLETED'
+                      ? 'Key delivered from Wallet Credits'
+                      : 'Order submitted'
+                );
                 return res;
               } catch (err) {
                 notify('error', err instanceof Error ? err.message : 'Order failed');
@@ -420,6 +484,41 @@ export const App: React.FC = () => {
               }
             }}
             onNavigateOrders={() => setActivePage('buyer-orders')}
+            onNavigateWallet={() => navigatePortal('buyer-wallet')}
+            onNotify={notify}
+          />
+        )}
+
+        {activePage === 'buyer-wallet' && hasSession && currentUser && (
+          <BuyerWalletView
+            balanceUsd={currentUser.balanceUsd}
+            tiers={
+              data.depositTiers.length > 0
+                ? data.depositTiers
+                : currentUser.role === 'buyer'
+                  ? BUYER_DEPOSIT_TIERS
+                  : DEPOSIT_TIERS
+            }
+            system={data.system}
+            youpi={data.youpi}
+            deposits={data.deposits}
+            canAddCredits={
+              currentUser.role === 'owner' ||
+              currentUser.role === 'admin' ||
+              currentUser.permissions.addBalance ||
+              currentUser.permissions.deposits
+            }
+            onSubmitDeposit={async (payload) => {
+              try {
+                const res = await portalApi.submitBuyerDeposit(payload);
+                await refreshPortal(true, true);
+                notify('success', res.checkoutUrl ? 'Opening YouPI Checkout...' : 'Credit deposit submitted');
+                return res.checkoutUrl ? { checkoutUrl: res.checkoutUrl } : true;
+              } catch (err) {
+                notify('error', err instanceof Error ? err.message : 'Deposit failed');
+                return false;
+              }
+            }}
             onNotify={notify}
           />
         )}

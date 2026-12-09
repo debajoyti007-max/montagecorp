@@ -123,6 +123,15 @@ export function isValidUpiVpa(vpa: string): boolean {
   return /^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z0-9.\-_]{2,64}$/.test(vpa.trim());
 }
 
+export const BUYER_DEPOSIT_TIERS: DepositTier[] = [
+  { id: 'buyer-tier-1', payUsd: 1, creditUsd: 1, bonusBadge: '1:1 WALLET' },
+  { id: 'buyer-tier-2', payUsd: 2, creditUsd: 2, bonusBadge: '1:1 WALLET' },
+  { id: 'buyer-tier-5', payUsd: 5, creditUsd: 5, bonusBadge: '1:1 WALLET' },
+  { id: 'buyer-tier-10', payUsd: 10, creditUsd: 10, bonusBadge: '1:1 WALLET' },
+  { id: 'buyer-tier-20', payUsd: 20, creditUsd: 20, bonusBadge: '1:1 WALLET' },
+  { id: 'buyer-tier-50', payUsd: 50, creditUsd: 50, bonusBadge: '1:1 WALLET' }
+];
+
 export const DEFAULT_SYSTEM_CONFIG: SystemConfig = {
   brandName: 'MONTAGE CORPORATION',
   apiBaseUrl: '',
@@ -155,6 +164,19 @@ export const DEFAULT_SELLER_PERMISSIONS: AccountPermissions = {
   deviceReset: false,
   resetKeys: false,
   apiAccess: true
+};
+
+export const DEFAULT_BUYER_PERMISSIONS: AccountPermissions = {
+  generateKeys: true,
+  keyHistory: true,
+  transactions: false,
+  telegramBot: false,
+  addBalance: true,
+  deposits: true,
+  subResellers: false,
+  deviceReset: true,
+  resetKeys: false,
+  apiAccess: false
 };
 
 export const OWNER_PERMISSIONS: AccountPermissions = {
@@ -191,15 +213,19 @@ export function mapPermissionsFromDb(
     return { ...OWNER_PERMISSIONS };
   }
   if (normRole === 'buyer') {
+    const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+    const configured = src._configured === true;
+    const pick = (key: keyof AccountPermissions, fallback: boolean): boolean =>
+      configured && typeof src[key] === 'boolean' ? (src[key] as boolean) : fallback;
     return {
-      generateKeys: false,
-      keyHistory: false,
+      generateKeys: pick('generateKeys', DEFAULT_BUYER_PERMISSIONS.generateKeys),
+      keyHistory: pick('keyHistory', DEFAULT_BUYER_PERMISSIONS.keyHistory),
       transactions: false,
       telegramBot: false,
-      addBalance: false,
-      deposits: false,
+      addBalance: pick('addBalance', DEFAULT_BUYER_PERMISSIONS.addBalance),
+      deposits: pick('deposits', DEFAULT_BUYER_PERMISSIONS.deposits),
       subResellers: false,
-      deviceReset: false,
+      deviceReset: pick('deviceReset', DEFAULT_BUYER_PERMISSIONS.deviceReset),
       resetKeys: false,
       apiAccess: false
     };
@@ -219,6 +245,24 @@ export function mapPermissionsFromDb(
     deviceReset: bool('deviceReset', isAdmin),
     resetKeys: bool('resetKeys', isAdmin),
     apiAccess: bool('apiAccess', true)
+  };
+}
+
+export function sanitizeBuyerPermissions(
+  input: Partial<AccountPermissions> | null | undefined
+): AccountPermissions & { _configured: boolean } {
+  return {
+    generateKeys: input?.generateKeys ?? DEFAULT_BUYER_PERMISSIONS.generateKeys,
+    keyHistory: input?.keyHistory ?? DEFAULT_BUYER_PERMISSIONS.keyHistory,
+    transactions: false,
+    telegramBot: false,
+    addBalance: input?.addBalance ?? DEFAULT_BUYER_PERMISSIONS.addBalance,
+    deposits: input?.deposits ?? DEFAULT_BUYER_PERMISSIONS.deposits,
+    subResellers: false,
+    deviceReset: input?.deviceReset ?? DEFAULT_BUYER_PERMISSIONS.deviceReset,
+    resetKeys: false,
+    apiAccess: false,
+    _configured: true
   };
 }
 
@@ -309,12 +353,16 @@ export function normalizeProductVariants(raw: unknown): ProductVariant[] {
   });
 }
 
-export function resolveTierForDeposit(tierInput: unknown): DepositTier | null {
+export function resolveTierForDeposit(tierInput: unknown, role: PortalRole = 'reseller'): DepositTier | null {
   if (!tierInput || typeof tierInput !== 'object') return null;
   const rec = tierInput as Record<string, unknown>;
   const id = typeof rec.id === 'string' ? rec.id : '';
   const payUsd = typeof rec.payUsd === 'number' ? rec.payUsd : Number(rec.payUsd);
-  return DEPOSIT_TIERS.find((t) => (id && t.id === id) || t.payUsd === payUsd) ?? null;
+  const pool = role === 'buyer' ? BUYER_DEPOSIT_TIERS : DEPOSIT_TIERS;
+  if (id) {
+    return pool.find((t) => t.id === id) ?? null;
+  }
+  return pool.find((t) => t.payUsd === payUsd) ?? null;
 }
 
 export function computeDepositAmounts(tier: DepositTier, usdtToInrRate: number): {

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { fulfillBuyerOrderOnce } from '../../_lib/buyerFulfill.js';
+import { submitDepositRequest } from '../../_lib/depositHelper.js';
 import { roundMoney, type BuyerOrderRecord } from '../../_lib/portalConfig.js';
 import {
   errorResponse,
@@ -8,6 +9,7 @@ import {
   jsonResponse,
   loadProducts,
   loadSystemConfig,
+  mintLicenseKeys,
   readJsonBody,
   resolveSessionAccount,
   sbFetch,
@@ -50,7 +52,7 @@ interface BuyerOrderFullRow {
 export async function POST(request: Request): Promise<Response> {
   try {
     const body = await readJsonBody<{
-      action?: 'verify' | 'reset_hwid' | 'order' | 'track_order' | 'sync_youpi';
+      action?: 'verify' | 'reset_hwid' | 'order' | 'deposit' | 'track_order' | 'sync_youpi';
       orderId?: string;
       licenseKey?: string;
       productId?: string;
@@ -58,6 +60,8 @@ export async function POST(request: Request): Promise<Response> {
       buyerEmail?: string;
       method?: string;
       paymentRef?: string;
+      tier?: unknown;
+      utr?: string;
     }>(request);
 
     if (body.action === 'verify') {
@@ -102,9 +106,12 @@ export async function POST(request: Request): Promise<Response> {
       const cleanKey = typeof body.licenseKey === 'string' ? body.licenseKey.trim().toUpperCase() : '';
       if (!cleanKey) return errorResponse('License key is required.', 400);
 
-      const system = await loadSystemConfig();
+      const [system, optionalActor] = await Promise.all([loadSystemConfig(), resolveSessionAccount(request)]);
       if (!system.allowBuyerSelfHwidReset) {
         return errorResponse('Buyer self-HWID reset is disabled by administrator.', 403);
+      }
+      if (optionalActor && optionalActor.role === 'buyer' && !optionalActor.permissions.deviceReset) {
+        return errorResponse('HWID self-reset permission is disabled on your account.', 403);
       }
 
       const res = await sbRpc<{ success?: boolean; code?: number; error?: string }>('rpc_montage_buyer_self_reset', {
@@ -114,6 +121,24 @@ export async function POST(request: Request): Promise<Response> {
         return errorResponse(res?.error || 'HWID reset failed.', res?.code || 400);
       }
       return jsonResponse({ success: true });
+    }
+
+    if (body.action === 'deposit') {
+      const actor = await resolveSessionAccount(request);
+      if (!actor) {
+        return errorResponse('Unauthorized: Please sign in to add wallet credits.', 401);
+      }
+      if (actor.role !== 'owner' && !actor.permissions.addBalance && !actor.permissions.deposits) {
+        return errorResponse('Permission denied: Adding wallet credits is disabled on your account.', 403);
+      }
+      return submitDepositRequest({
+        request,
+        actor,
+        tierInput: body.tier,
+        methodRaw: typeof body.method === 'string' ? body.method.trim() : 'UPI',
+        utrRaw: typeof body.utr === 'string' ? body.utr : '',
+        metadataKind: 'buyer_deposit'
+      });
     }
 
     if (body.action === 'order') {
@@ -149,15 +174,89 @@ export async function POST(request: Request): Promise<Response> {
       const variant = prod.variants.find((v) => v.slot.toLowerCase() === planSlot.toLowerCase());
       if (!variant) return errorResponse('Invalid plan variant selected.', 400);
 
+      if (actor.role !== 'owner' && actor.allowedProducts.length > 0 && !actor.allowedProducts.includes(prod.id)) {
+        return errorResponse('This product is restricted on your account.', 403);
+      }
+
       if (variant.durationId !== undefined && !variant.isCustom && (variant.stock ?? 0) < 1) {
         return errorResponse('Selected duration is currently out of stock.', 409);
       }
 
       const orderId = `MC_ORD_${crypto.randomBytes(5).toString('hex').toUpperCase()}`;
-      const amountUsd = roundMoney(variant.priceUsd);
-      const amountInr = Math.max(1, roundMoney(variant.priceUsd * Math.max(1, system.usdtToInrRate)));
+      const discountPct = actor.role === 'owner' ? 0 : Math.min(90, Math.max(0, actor.discountPercent ?? 0));
+      const amountUsd =
+        actor.role === 'owner'
+          ? 0
+          : roundMoney(variant.priceUsd * ((100 - discountPct) / 100));
+      const amountInr = amountUsd > 0 ? Math.max(1, roundMoney(amountUsd * Math.max(1, system.usdtToInrRate))) : 0;
       const supplierCostUsd = roundMoney(variant.supplierPriceUsd ?? 0);
       const nowIso = new Date().toISOString();
+
+      if (methodRaw === 'WALLET') {
+        if (actor.role !== 'owner' && !actor.permissions.generateKeys) {
+          return errorResponse('Permission denied: Wallet credit purchases are disabled on your account.', 403);
+        }
+
+        const minted = await mintLicenseKeys({
+          actor,
+          productId: prod.id,
+          planSlot: variant.slot,
+          durationId: variant.durationId,
+          quantity: 1,
+          devicesMax: 1,
+          prefix: 'MONTAGE',
+          idempotencyKey: orderId
+        });
+
+        const issuedKey = minted.keys[0] || '';
+        const paidUsd = roundMoney(minted.totalCostUsd);
+        const paidInr = paidUsd > 0 ? Math.max(1, roundMoney(paidUsd * Math.max(1, system.usdtToInrRate))) : 0;
+
+        await sbFetch('/rest/v1/montage_buyer_orders', {
+          method: 'POST',
+          headers: { Prefer: 'return=minimal' },
+          body: JSON.stringify({
+            id: orderId,
+            buyer_username: actor.username,
+            buyer_email: buyerEmail,
+            product_id: prod.id,
+            product_name: prod.name,
+            plan_slot: variant.slot,
+            plan_days: variant.days,
+            duration_id: variant.durationId ?? 0,
+            supplier_cost_usd: roundMoney(minted.supplierCostUsd),
+            amount_usd: paidUsd,
+            amount_inr: paidInr,
+            method: 'Wallet Credits',
+            payment_ref: issuedKey || orderId,
+            status: 'COMPLETED',
+            license_key: issuedKey,
+            created_at: nowIso,
+            updated_at: nowIso
+          })
+        });
+
+        const order: BuyerOrderRecord = {
+          id: orderId,
+          buyerUsername: actor.username,
+          buyerEmail,
+          key: issuedKey,
+          productName: prod.name,
+          planDuration: variant.slot,
+          amountUsd: paidUsd,
+          amountInr: paidInr,
+          method: 'Wallet Credits',
+          paymentRef: issuedKey || orderId,
+          status: 'COMPLETED',
+          createdAt: nowIso
+        };
+
+        return jsonResponse({
+          success: true,
+          order,
+          remainingBalanceUsd: minted.remainingBalanceUsd
+        });
+      }
 
       if (methodRaw === 'YOUPI_UPI') {
         if (!youpiCfg.enabled) {

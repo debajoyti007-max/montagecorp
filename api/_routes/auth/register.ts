@@ -1,3 +1,4 @@
+import { DEFAULT_BUYER_PERMISSIONS, sanitizeBuyerPermissions } from '../../_lib/portalConfig.js';
 import { errorResponse, jsonResponse, readJsonBody, sbFetch, sbRpc } from '../../_lib/supabase.js';
 
 export async function POST(request: Request): Promise<Response> {
@@ -55,10 +56,23 @@ export async function POST(request: Request): Promise<Response> {
       return errorResponse(res?.error || 'Registration failed.', 400);
     }
 
+    const newUserId = typeof res.user?.id === 'string' ? res.user.id : '';
+    const buyerPerms = sanitizeBuyerPermissions(DEFAULT_BUYER_PERMISSIONS);
+    if (newUserId) {
+      await sbFetch(`/rest/v1/montage_accounts?id=eq.${encodeURIComponent(newUserId)}`, {
+        method: 'PATCH',
+        headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify({ permissions: buyerPerms })
+      }).catch(() => {});
+    }
+
     return jsonResponse({
       success: true,
       sessionToken: res.session_token,
-      user: res.user
+      user: {
+        ...(res.user ?? {}),
+        permissions: { ...DEFAULT_BUYER_PERMISSIONS }
+      }
     });
   } catch (err) {
     console.error('POST /api/auth/register error:', err);
