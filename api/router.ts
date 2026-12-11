@@ -14,7 +14,6 @@ import { POST as buyerPublicPost } from './_routes/buyer/public.js';
 import { POST as depositsPost } from './_routes/deposits.js';
 import { POST as keysActionPost } from './_routes/keys/action.js';
 import { POST as keysGeneratePost } from './_routes/keys/generate.js';
-import { POST as razorpayWebhookPost } from './_routes/payments/razorpay-webhook.js';
 import { POST as portalSettingsPost } from './_routes/portal/settings.js';
 import { GET as portalPublicGet } from './_routes/portal/public.js';
 import { GET as portalStateGet } from './_routes/portal/state.js';
@@ -39,8 +38,7 @@ const POST_ROUTES = new Map<string, RouteHandler>([
   ['deposits', depositsPost],
   ['accounts/manage', accountsManagePost],
   ['admin/action', adminActionPost],
-  ['buyer/public', buyerPublicPost],
-  ['payments/razorpay-webhook', razorpayWebhookPost]
+  ['buyer/public', buyerPublicPost]
 ]);
 
 const ROUTE_RATE_LIMITS: Record<string, RateLimitRule> = {
@@ -72,8 +70,7 @@ const ROUTE_RATE_LIMITS: Record<string, RateLimitRule> = {
   'accounts/manage': { bucket: 'route_accounts_manage', limit: 30, windowMs: 60_000 },
   'admin/action': { bucket: 'route_admin_action', limit: 40, windowMs: 60_000 },
   'buyer/public': { bucket: 'route_buyer_public', limit: 60, windowMs: 60_000 },
-  'v1/catalog': { bucket: 'route_v1_catalog', limit: 90, windowMs: 60_000 },
-  'payments/razorpay-webhook': { bucket: 'route_rzp_webhook', limit: 300, windowMs: 60_000 }
+  'v1/catalog': { bucket: 'route_v1_catalog', limit: 90, windowMs: 60_000 }
 };
 
 function resolveRouteKey(request: Request): string {

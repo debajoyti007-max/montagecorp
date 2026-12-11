@@ -7,8 +7,6 @@ import {
   type SystemConfig
 } from '../../_lib/portalConfig.js';
 import { enforceRateLimit } from '../../_lib/rateLimit.js';
-import { saveRazorpaySettings } from '../../_lib/razorpay.js';
-import { cancelPendingRazorpayTransaction, verifyAndFulfillRazorpayPayment } from '../../_lib/razorpayFulfill.js';
 import {
   saveSupplierSettings,
   syncSupplierCatalogToDb
@@ -64,8 +62,7 @@ export async function POST(request: Request): Promise<Response> {
         | 'save_system'
         | 'sync_supplier'
         | 'apply_markup'
-        | 'save_supplier'
-        | 'save_razorpay';
+        | 'save_supplier';
       depositId?: string;
       orderId?: string;
       decision?: 'COMPLETED' | 'REJECTED';
@@ -76,12 +73,6 @@ export async function POST(request: Request): Promise<Response> {
         apiUrl?: string;
         apiToken?: string;
         defaultMarkupPercent?: number;
-      };
-      razorpay?: {
-        enabled?: boolean;
-        keyId?: string;
-        keySecret?: string;
-        webhookSecret?: string;
       };
     }>(request);
 
@@ -98,30 +89,8 @@ export async function POST(request: Request): Promise<Response> {
       const dep = Array.isArray(depRows) ? depRows[0] : null;
       if (!dep) return errorResponse('Deposit request not found.', 404);
 
-      if (dep.method === 'Razorpay') {
-        if (decision === 'COMPLETED') {
-          const verified = await verifyAndFulfillRazorpayPayment({
-            razorpayOrderId: dep.utr || '',
-            verifyMode: 'sync',
-            actorUsername: actor.username,
-            actorRole: actor.role
-          });
-          if (!verified.fulfilled) {
-            return errorResponse(verified.error || 'Razorpay has not captured payment for this deposit yet.', 409);
-          }
-          return jsonResponse({ success: true, status: 'COMPLETED', balanceUsd: verified.balanceUsd });
-        }
-
-        const cancelRes = await cancelPendingRazorpayTransaction({
-          razorpayOrderId: dep.utr,
-          depositId: dep.id,
-          actorUsername: actor.username,
-          actorRole: actor.role
-        });
-        if (cancelRes.fulfilled) {
-          return errorResponse('Razorpay payment was already captured — wallet balance was credited instead.', 409);
-        }
-        return jsonResponse({ success: true, status: 'REJECTED' });
+      if (dep.method === 'Razorpay' && decision === 'COMPLETED') {
+        return errorResponse('Legacy Razorpay deposits cannot be auto-verified; reject the pending draft instead.', 410);
       }
 
       const res = await sbRpc<{ success?: boolean; error?: string; status?: string }>('rpc_montage_review_deposit', {
@@ -149,30 +118,8 @@ export async function POST(request: Request): Promise<Response> {
         return errorResponse(`Order already processed (${ord.status}).`, 400);
       }
 
-      if (ord.method === 'Razorpay') {
-        if (decision === 'COMPLETED') {
-          const verified = await verifyAndFulfillRazorpayPayment({
-            razorpayOrderId: ord.payment_ref || '',
-            verifyMode: 'sync',
-            actorUsername: actor.username,
-            actorRole: actor.role
-          });
-          if (!verified.fulfilled) {
-            return errorResponse(verified.error || 'Razorpay payment has not been captured yet.', 409);
-          }
-          return jsonResponse({ success: true, status: 'COMPLETED', key: verified.order?.key || '' });
-        }
-
-        const cancelRes = await cancelPendingRazorpayTransaction({
-          razorpayOrderId: ord.payment_ref,
-          orderId: ord.id,
-          actorUsername: actor.username,
-          actorRole: actor.role
-        });
-        if (cancelRes.fulfilled) {
-          return errorResponse('Razorpay payment was already captured — order has been fulfilled instead.', 409);
-        }
-        return jsonResponse({ success: true, status: 'REJECTED', key: '' });
+      if (ord.method === 'Razorpay' && decision === 'COMPLETED') {
+        return errorResponse('Legacy Razorpay orders cannot be auto-verified; reject the pending draft instead.', 410);
       }
 
       if (decision === 'COMPLETED') {
@@ -255,25 +202,6 @@ export async function POST(request: Request): Promise<Response> {
         })
       }).catch(() => {});
       return jsonResponse({ success: true, markupPercent, ...result });
-    }
-
-    if (body.type === 'save_razorpay') {
-      if (actor.role !== 'owner') {
-        return errorResponse('Only Owners can update Razorpay gateway settings.', 403);
-      }
-      const razorpay = await saveRazorpaySettings(body.razorpay ?? {});
-      await sbFetch('/rest/v1/montage_activities', {
-        method: 'POST',
-        headers: { Prefer: 'return=minimal' },
-        body: JSON.stringify({
-          title: 'Razorpay Gateway Updated',
-          event_type: 'SECURITY',
-          details: `Razorpay ${razorpay.enabled ? 'enabled' : 'disabled'} (${razorpay.keyId || 'no keyId'})`,
-          actor_username: actor.username,
-          status: 'SUCCESS'
-        })
-      }).catch(() => {});
-      return jsonResponse({ success: true, razorpay });
     }
 
     if (body.type === 'save_supplier') {

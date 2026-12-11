@@ -153,8 +153,8 @@ export const DrawerMenu: React.FC<DrawerMenuProps> = ({
                     justifyContent: 'center',
                     fontSize: 12,
                     fontWeight: selected ? 600 : 500,
-                    borderColor: selected ? 'var(--hairline-strong)' : undefined,
-                    background: selected ? '#1d222e' : undefined,
+                    borderColor: selected ? 'var(--accent-rim)' : undefined,
+                    background: selected ? 'var(--accent-soft)' : undefined,
                     color: selected ? 'var(--ink)' : 'var(--ink-muted)'
                   }}
                   onClick={() => onSwitchRoleView(v.id)}

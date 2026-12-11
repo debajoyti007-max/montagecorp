@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { THEME_PRESETS } from '../data/constants.ts';
-import type { NavPage, PortalRole, SupplierBalanceSnapshot, ThemeId } from '../types/portal.ts';
+import type { NavPage, PortalRole, QualityPreference, QualityTier, SupplierBalanceSnapshot, ThemeId } from '../types/portal.ts';
 import { BellIcon, MenuIcon, PaletteIcon, WalletIcon } from './Icons.tsx';
 
 interface TopBarProps {
@@ -10,10 +10,14 @@ interface TopBarProps {
   balanceUsd: number;
   supplierBalance?: SupplierBalanceSnapshot;
   activeTheme: ThemeId;
+  qualityPref: QualityPreference;
+  activeQuality: QualityTier;
+  backend: 'webgl' | 'canvas2d';
   alerts: { id: string; title: string; detail: string }[];
   onNavigate: (page: NavPage) => void;
   onRequireLogin: () => void;
   onSelectTheme: (theme: ThemeId) => void;
+  onSelectQuality: (pref: QualityPreference) => void;
   onOpenMenu: () => void;
 }
 
@@ -24,10 +28,14 @@ export const TopBar: React.FC<TopBarProps> = ({
   balanceUsd,
   supplierBalance,
   activeTheme,
+  qualityPref,
+  activeQuality,
+  backend,
   alerts,
   onNavigate,
   onRequireLogin,
   onSelectTheme,
+  onSelectQuality,
   onOpenMenu
 }) => {
   const [openPopover, setOpenPopover] = useState<'none' | 'notifications' | 'theme'>('none');
@@ -129,8 +137,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         {!actualRole && (
           <button
             type="button"
-            className="btn-emerald"
-            style={{ width: 'auto', height: 34, padding: '0 14px', fontSize: 13 }}
+            className="btn-emerald topbar-signin-btn"
             onClick={onRequireLogin}
           >
             Sign in
@@ -170,8 +177,8 @@ export const TopBar: React.FC<TopBarProps> = ({
         </button>
 
         {openPopover === 'theme' && (
-          <div className="popover-card" role="dialog" aria-label="Theme">
-            <div className="popover-title">Theme</div>
+          <div className="popover-card" role="dialog" aria-label="Theme and Quality">
+            <div className="popover-title">Palette</div>
             <div className="theme-grid">
               {THEME_PRESETS.map((preset) => (
                 <button
@@ -183,8 +190,28 @@ export const TopBar: React.FC<TopBarProps> = ({
                     setOpenPopover('none');
                   }}
                 >
-                  <span className="theme-swatch" style={{ background: preset.accent }} />
+                  <span className="theme-swatch" style={{ background: preset.accent, color: preset.accent }} />
                   <span>{preset.label}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="drawer-divider" style={{ margin: '12px 0 10px' }} />
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+              <span className="popover-title" style={{ marginBottom: 0 }}>Stage Render</span>
+              <span className="mono-code" style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
+                {activeQuality.toUpperCase()} · {backend === 'webgl' ? 'WebGL' : '2D'}
+              </span>
+            </div>
+            <div className="quality-row">
+              {(['auto', 'high', 'balanced', 'eco'] as const).map((tier) => (
+                <button
+                  key={tier}
+                  type="button"
+                  className={`quality-chip ${qualityPref === tier ? 'is-selected' : ''}`}
+                  onClick={() => onSelectQuality(tier)}
+                >
+                  {tier === 'auto' ? 'Auto' : tier === 'high' ? 'High' : tier === 'balanced' ? 'Mid' : 'Eco'}
                 </button>
               ))}
             </div>

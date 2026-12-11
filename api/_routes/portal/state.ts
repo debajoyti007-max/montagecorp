@@ -104,7 +104,7 @@ export async function GET(request: Request): Promise<Response> {
       buildPublicPortalPayload(origin, fresh)
     ]);
 
-    const { products, hydratedSystem, razorpaySettings, safeRazorpayPublic, publicBody } = pub;
+    const { products, hydratedSystem, publicBody } = pub;
 
     if (!actor) {
       return jsonResponse(publicBody);
@@ -148,7 +148,6 @@ export async function GET(request: Request): Promise<Response> {
         amountInr: roundMoney(Number(o.amount_inr) || 0),
         method: o.method,
         paymentRef: o.payment_ref || '',
-        ...(o.status === 'PENDING' && o.payment_ref?.startsWith('order_') ? { razorpayOrderId: o.payment_ref } : {}),
         status: o.status as 'PENDING' | 'COMPLETED' | 'REJECTED',
         createdAt: o.created_at
       }));
@@ -162,7 +161,6 @@ export async function GET(request: Request): Promise<Response> {
         payableInr: roundMoney(Number(d.payable_inr) || 0),
         method: d.method,
         utr: d.utr,
-        ...(d.status === 'PENDING' && d.utr?.startsWith('order_') ? { razorpayOrderId: d.utr } : {}),
         status: d.status as 'PENDING' | 'COMPLETED' | 'REJECTED',
         createdAt: d.created_at
       }));
@@ -218,7 +216,6 @@ export async function GET(request: Request): Promise<Response> {
         buyerOrders: myOrders,
         shopBot: { ...DEFAULT_SHOP_BOT },
         system: hydratedSystem,
-        razorpay: safeRazorpayPublic,
         depositTiers: BUYER_DEPOSIT_TIERS
       });
     }
@@ -401,7 +398,6 @@ export async function GET(request: Request): Promise<Response> {
               payableInr: roundMoney(Number(d.payable_inr) || 0),
               method: d.method,
               utr: d.utr,
-              ...(d.status === 'PENDING' && d.utr?.startsWith('order_') ? { razorpayOrderId: d.utr } : {}),
               status: d.status as 'PENDING' | 'COMPLETED' | 'REJECTED',
               createdAt: d.created_at
             }))
@@ -420,7 +416,6 @@ export async function GET(request: Request): Promise<Response> {
       amountInr: roundMoney(Number(o.amount_inr) || 0),
       method: o.method,
       paymentRef: o.payment_ref || '',
-      ...(o.status === 'PENDING' && o.payment_ref?.startsWith('order_') ? { razorpayOrderId: o.payment_ref } : {}),
       status: o.status as 'PENDING' | 'COMPLETED' | 'REJECTED',
       createdAt: o.created_at
     }));
@@ -452,8 +447,6 @@ export async function GET(request: Request): Promise<Response> {
         ? supplierSettings.publicConfig
         : undefined;
 
-    const razorpayPublic = isOwner ? razorpaySettings.publicConfig : safeRazorpayPublic;
-
     return jsonResponse({
       user: {
         id: actor.id,
@@ -478,7 +471,6 @@ export async function GET(request: Request): Promise<Response> {
       buyerOrders,
       shopBot,
       system: hydratedSystem,
-      razorpay: razorpayPublic,
       ...(supplierPublic ? { supplier: supplierPublic } : {}),
       ...(supplierBalance ? { supplierBalance } : {}),
       ...(financeSummary ? { financeSummary } : {}),

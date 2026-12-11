@@ -1,11 +1,15 @@
 import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { getSessionToken, invalidateBootstrapDedup, portalApi, readPublicBootstrapCache } from './api/client.ts';
+import { CinemaHud } from './components/CinemaHud.tsx';
 import { DrawerMenu } from './components/DrawerMenu.tsx';
+import { StageBackground } from './components/StageBackground.tsx';
 import { StorefrontFooter } from './components/StorefrontFooter.tsx';
 import { TopBar } from './components/TopBar.tsx';
 import { BUYER_DEPOSIT_TIERS, defaultPageForRole, DEPOSIT_TIERS, THEME_PRESETS } from './data/constants.ts';
 import { BuyerOrdersView, BuyerStoreView, BuyerVerifyView, BuyerWalletView } from './pages/BuyerPages.tsx';
-import type { NavPage, PendingPurchaseIntent, PortalBootstrapPayload, PortalRole, ThemeId } from './types/portal.ts';
+import type { NavPage, PendingPurchaseIntent, PortalBootstrapPayload, PortalRole, QualityPreference, ThemeId } from './types/portal.ts';
+import { useCardSpotlight } from './utils/motion.ts';
+import { applyThemeCssTokens, StageEngine, type StageStatusSnapshot } from './utils/stageEngine.ts';
 
 const loadAdmin = () => import('./pages/AdminPages.tsx');
 const loadSeller = () => import('./pages/SellerPages.tsx');
@@ -68,20 +72,32 @@ function buildInitialBootstrap(): PortalBootstrapPayload {
     ...EMPTY_BOOTSTRAP,
     products: Array.isArray(cached.products) ? cached.products : [],
     system: cached.system ? { ...EMPTY_BOOTSTRAP.system, ...cached.system } : EMPTY_BOOTSTRAP.system,
-    razorpay: cached.razorpay ?? EMPTY_BOOTSTRAP.razorpay,
     depositTiers: Array.isArray(cached.depositTiers) && cached.depositTiers.length > 0 ? cached.depositTiers : DEPOSIT_TIERS
   };
 }
 
+function readSavedTheme(): ThemeId {
+  try {
+    const raw = window.localStorage.getItem('montage_theme') as ThemeId | null;
+    if (raw && THEME_PRESETS.some((p) => p.id === raw)) return raw;
+  } catch {}
+  return 'steel-cyan';
+}
+
+function readSavedQuality(): QualityPreference {
+  try {
+    const raw = window.localStorage.getItem('montage_quality') as QualityPreference | null;
+    if (raw === 'auto' || raw === 'high' || raw === 'balanced' || raw === 'eco') return raw;
+  } catch {}
+  return 'auto';
+}
+
 export const App: React.FC = () => {
   const [data, setData] = useState<PortalBootstrapPayload>(() => buildInitialBootstrap());
-  const [theme, setTheme] = useState<ThemeId>(() => {
-    try {
-      return (window.localStorage.getItem('montage_theme') as ThemeId) || 'steel-cyan';
-    } catch {
-      return 'steel-cyan';
-    }
-  });
+  const [theme, setTheme] = useState<ThemeId>(() => readSavedTheme());
+  const [qualityPref, setQualityPref] = useState<QualityPreference>(() => readSavedQuality());
+  const [stageEngine] = useState<StageEngine>(() => new StageEngine(readSavedTheme(), readSavedQuality()));
+  const [stageStatus, setStageStatus] = useState<StageStatusSnapshot>(() => stageEngine.getSnapshot());
   const [roleView, setRoleView] = useState<PortalRole>('buyer');
   const [activePage, setActivePage] = useState<NavPage>('buyer-store');
   const [authScreen, setAuthScreen] = useState(false);
@@ -105,18 +121,24 @@ export const App: React.FC = () => {
     return () => window.clearTimeout(t);
   }, [toast]);
 
+  useEffect(() => stageEngine.subscribe(setStageStatus), [stageEngine]);
+
   useEffect(() => {
-    const preset = THEME_PRESETS.find((t) => t.id === theme) ?? THEME_PRESETS[0];
-    if (!preset) return;
-    const root = document.documentElement;
-    root.style.setProperty('--accent', preset.accent);
-    root.style.setProperty('--accent-strong', preset.accentStrong);
-    root.style.setProperty('--grid-color', preset.gridColor);
-    root.style.setProperty('--glow-color', preset.glowColor);
+    applyThemeCssTokens(theme);
+    stageEngine.setTheme(theme);
     try {
       window.localStorage.setItem('montage_theme', theme);
     } catch {}
-  }, [theme]);
+  }, [theme, stageEngine]);
+
+  useEffect(() => {
+    stageEngine.setQualityPreference(qualityPref);
+    try {
+      window.localStorage.setItem('montage_quality', qualityPref);
+    } catch {}
+  }, [qualityPref, stageEngine]);
+
+  useCardSpotlight(stageStatus.activeQuality);
 
   const refreshPortal = useCallback(
     async (keepView = true, fresh = false): Promise<boolean> => {
@@ -236,98 +258,115 @@ export const App: React.FC = () => {
     [currentUser]
   );
 
-  if (authScreen && !hasSession) {
-    return (
-      <div className="mc-shell">
-        <Suspense fallback={<div className="workspace"><div className="cyber-frame skeleton-card" style={{ maxWidth: 420, margin: '48px auto', minHeight: 220 }}><div className="skeleton-line w60" /><div className="skeleton-line w80" /></div></div>}>
-          <LoginPage
-            needsOwnerSetup={Boolean(data.needsOwnerSetup)}
-            pendingSummary={pendingPurchase?.summary}
-            onLogin={handleLogin}
-            onRegisterBuyer={handleRegisterBuyer}
-            onSetupOwner={async (payload) => {
-              try {
-                await portalApi.setupOwner(payload);
-                notify('success', 'Root Owner initialized');
-                return true;
-              } catch (err) {
-                notify('error', err instanceof Error ? err.message : 'Setup failed');
-                return false;
-              }
-            }}
-            onBackToShowcase={() => setAuthScreen(false)}
-          />
-        </Suspense>
-        {toast && <div className={`toast-banner ${toast.kind}`}>{toast.message}</div>}
-      </div>
-    );
-  }
+  useEffect(() => {
+    stageEngine.syncScrollMetrics();
+  }, [stageEngine, activePage, authScreen, loading, waitingForSession]);
 
   const effectiveRoleView: PortalRole = hasSession ? roleView : 'buyer';
   const pendingDeposits = data.deposits.filter((d) => d.status === 'PENDING').length;
   const pendingOrders = data.buyerOrders.filter((o) => o.status === 'PENDING').length;
 
   return (
-    <div className="mc-shell">
-      <TopBar
-        roleView={effectiveRoleView}
-        actualRole={currentUser?.role}
-        username={currentUser?.username}
-        balanceUsd={currentUser?.balanceUsd ?? 0}
-        supplierBalance={currentUser?.role === 'owner' ? data.supplierBalance : undefined}
-        activeTheme={theme}
-        alerts={data.activities.slice(0, 6).map((a) => ({ id: a.id, title: a.title, detail: a.details }))}
-        onNavigate={(page) => {
-          if (!hasSession && (page === 'buyer-orders' || page === 'buyer-wallet')) {
-            openLoginWithIntent();
-            return;
-          }
-          navigatePortal(page);
-        }}
-        onRequireLogin={() => openLoginWithIntent()}
-        onSelectTheme={setTheme}
-        onOpenMenu={() => setMenuOpen(true)}
-      />
+    <>
+      <StageBackground engine={stageEngine} />
 
-      <DrawerMenu
-        open={menuOpen}
-        isAuthenticated={hasSession}
-        actualRole={currentUser?.role ?? 'buyer'}
-        roleView={effectiveRoleView}
-        activePage={activePage}
-        permissions={currentUser?.permissions}
-        pendingDepositsCount={pendingDeposits + pendingOrders}
-        onSelectPage={navigatePortal}
-        onSwitchRoleView={(next) => {
-          setRoleView(next);
-          setActivePage(defaultPageForRole(next));
-        }}
-        onRequireLogin={() => openLoginWithIntent()}
-        onClose={() => setMenuOpen(false)}
-        onLogout={handleLogout}
-      />
-
-      <main className="workspace">
-        <Suspense
-          fallback={
-            <div className="cyber-frame skeleton-card" style={{ minHeight: 160 }}>
-              <div className="skeleton-line w40" />
-              <div className="skeleton-line w80" />
-              <div className="skeleton-line w60" />
-            </div>
-          }
-        >
-        {waitingForSession ? (
-          <div className="kpi-grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))' }}>
-            {[1, 2, 3, 4].map((idx) => (
-              <div key={idx} className="cyber-frame skeleton-card" style={{ minHeight: 112 }}>
-                <div className="skeleton-line w60" />
-                <div className="skeleton-line w80" />
+      {authScreen && !hasSession ? (
+        <div className="mc-shell">
+          <Suspense
+            fallback={
+              <div className="workspace">
+                <div className="cyber-frame skeleton-card" style={{ maxWidth: 420, margin: '48px auto', minHeight: 220 }}>
+                  <div className="skeleton-line w60" />
+                  <div className="skeleton-line w80" />
+                </div>
               </div>
-            ))}
-          </div>
-        ) : (
-        <>
+            }
+          >
+            <LoginPage
+              needsOwnerSetup={Boolean(data.needsOwnerSetup)}
+              pendingSummary={pendingPurchase?.summary}
+              onLogin={handleLogin}
+              onRegisterBuyer={handleRegisterBuyer}
+              onSetupOwner={async (payload) => {
+                try {
+                  await portalApi.setupOwner(payload);
+                  notify('success', 'Root Owner initialized');
+                  return true;
+                } catch (err) {
+                  notify('error', err instanceof Error ? err.message : 'Setup failed');
+                  return false;
+                }
+              }}
+              onBackToShowcase={() => setAuthScreen(false)}
+            />
+          </Suspense>
+          {toast && <div className={`toast-banner ${toast.kind}`}>{toast.message}</div>}
+        </div>
+      ) : (
+        <div className="mc-shell">
+          <TopBar
+            roleView={effectiveRoleView}
+            actualRole={currentUser?.role}
+            username={currentUser?.username}
+            balanceUsd={currentUser?.balanceUsd ?? 0}
+            supplierBalance={currentUser?.role === 'owner' ? data.supplierBalance : undefined}
+            activeTheme={theme}
+            qualityPref={stageStatus.qualityPref}
+            activeQuality={stageStatus.activeQuality}
+            backend={stageStatus.backend}
+            alerts={data.activities.slice(0, 6).map((a) => ({ id: a.id, title: a.title, detail: a.details }))}
+            onNavigate={(page) => {
+              if (!hasSession && (page === 'buyer-orders' || page === 'buyer-wallet')) {
+                openLoginWithIntent();
+                return;
+              }
+              navigatePortal(page);
+            }}
+            onRequireLogin={() => openLoginWithIntent()}
+            onSelectTheme={setTheme}
+            onSelectQuality={setQualityPref}
+            onOpenMenu={() => setMenuOpen(true)}
+          />
+
+          <DrawerMenu
+            open={menuOpen}
+            isAuthenticated={hasSession}
+            actualRole={currentUser?.role ?? 'buyer'}
+            roleView={effectiveRoleView}
+            activePage={activePage}
+            permissions={currentUser?.permissions}
+            pendingDepositsCount={pendingDeposits + pendingOrders}
+            onSelectPage={navigatePortal}
+            onSwitchRoleView={(next) => {
+              setRoleView(next);
+              setActivePage(defaultPageForRole(next));
+            }}
+            onRequireLogin={() => openLoginWithIntent()}
+            onClose={() => setMenuOpen(false)}
+            onLogout={handleLogout}
+          />
+
+          <main className="workspace">
+            <Suspense
+              fallback={
+                <div className="cyber-frame skeleton-card" style={{ minHeight: 160 }}>
+                  <div className="skeleton-line w40" />
+                  <div className="skeleton-line w80" />
+                  <div className="skeleton-line w60" />
+                </div>
+              }
+            >
+            {waitingForSession ? (
+              <div className="kpi-grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))' }}>
+                {[1, 2, 3, 4].map((idx) => (
+                  <div key={idx} className="cyber-frame skeleton-card" style={{ minHeight: 112 }}>
+                    <div className="skeleton-line w60" />
+                    <div className="skeleton-line w80" />
+                  </div>
+                ))}
+              </div>
+            ) : (
+            <div key={activePage} className="view-stage-enter">
         {hasSession && currentUser && currentUser.role !== 'buyer' && (
           <div className="portal-switcher-bar" role="navigation" aria-label="Portal Switcher">
             {currentUser.role === 'owner' && (
@@ -419,7 +458,6 @@ export const App: React.FC = () => {
           <BuyerStoreView
             products={data.products}
             system={data.system}
-            razorpay={data.razorpay}
             isAuthenticated={hasSession}
             loading={loading}
             userEmail={currentUser?.email}
@@ -454,29 +492,6 @@ export const App: React.FC = () => {
                 return null;
               }
             }}
-            onVerifyRazorpay={async (paymentResult) => {
-              try {
-                const verified = await portalApi.verifyBuyerRazorpay(paymentResult);
-                await refreshPortal(true, true);
-                if (verified.fulfilled && verified.order) {
-                  notify('success', 'Razorpay payment verified — key issued!');
-                  return verified.order;
-                }
-                notify('info', 'Payment submitted; checking confirmation.');
-                return null;
-              } catch (err) {
-                notify('error', err instanceof Error ? err.message : 'Razorpay verification failed');
-                return null;
-              }
-            }}
-            onCancelRazorpay={async (params) => {
-              try {
-                await portalApi.cancelBuyerRazorpay(params);
-                await refreshPortal(true, true);
-              } catch {
-                // Non-fatal if background cancel fails
-              }
-            }}
             onNavigateOrders={() => setActivePage('buyer-orders')}
             onNavigateWallet={() => navigatePortal('buyer-wallet')}
             onNotify={notify}
@@ -494,53 +509,12 @@ export const App: React.FC = () => {
                   : DEPOSIT_TIERS
             }
             system={data.system}
-            razorpay={data.razorpay}
             deposits={data.deposits}
             canAddCredits={
               currentUser.role === 'owner' ||
               currentUser.permissions.addBalance ||
               currentUser.permissions.deposits
             }
-            onSubmitDeposit={async (payload) => {
-              try {
-                const res = await portalApi.submitBuyerDeposit(payload);
-                return res.razorpay ? { razorpay: res.razorpay } : true;
-              } catch (err) {
-                notify('error', err instanceof Error ? err.message : 'Deposit initialization failed');
-                return false;
-              }
-            }}
-            onVerifyDeposit={async (paymentResult) => {
-              try {
-                const verified = await portalApi.verifyBuyerRazorpay(paymentResult);
-                await refreshPortal(true, true);
-                notify('success', verified.fulfilled ? 'Razorpay credits added to wallet!' : 'Payment submitted');
-                return verified.fulfilled;
-              } catch (err) {
-                notify('error', err instanceof Error ? err.message : 'Razorpay verification failed');
-                return false;
-              }
-            }}
-            onSyncDeposit={async (razorpayOrderId) => {
-              try {
-                const synced = await portalApi.syncBuyerRazorpay({ razorpayOrderId });
-                await refreshPortal(true, true);
-                notify(synced.fulfilled ? 'success' : 'info', synced.fulfilled ? 'Wallet credited from Razorpay!' : 'Payment still pending on Razorpay');
-                return synced.fulfilled;
-              } catch (err) {
-                notify('error', err instanceof Error ? err.message : 'Status check failed');
-                return false;
-              }
-            }}
-            onCancelDeposit={async (razorpayOrderId) => {
-              try {
-                await portalApi.cancelBuyerRazorpay({ razorpayOrderId });
-                await refreshPortal(true, true);
-              } catch {
-                // Non-fatal
-              }
-            }}
-            onNotify={notify}
           />
         )}
 
@@ -569,15 +543,6 @@ export const App: React.FC = () => {
           <BuyerOrdersView
             orders={data.buyerOrders}
             products={data.products}
-            onSyncRazorpayOrder={async (orderId) => {
-              try {
-                const res = await portalApi.syncBuyerRazorpay({ orderId });
-                await refreshPortal(true, true);
-                notify(res.fulfilled ? 'success' : 'info', res.fulfilled ? 'Payment verified & key delivered!' : 'Payment still pending on Razorpay');
-              } catch (err) {
-                notify('error', err instanceof Error ? err.message : 'Status check failed');
-              }
-            }}
             onTrackOrder={async (orderId, buyerEmail) => {
               try {
                 const res = await portalApi.trackBuyerOrder(orderId, buyerEmail);
@@ -627,50 +592,10 @@ export const App: React.FC = () => {
 
         {currentUser && currentUser.role !== 'buyer' && activePage === 'add-balance' && (
           <AddBalanceView
+            balanceUsd={currentUser.balanceUsd}
             tiers={data.depositTiers}
             system={data.system}
-            razorpay={data.razorpay}
             deposits={data.deposits}
-            onSubmitDeposit={async (payload) => {
-              try {
-                const res = await portalApi.submitDeposit(payload);
-                return res.razorpay ? { razorpay: res.razorpay } : true;
-              } catch (err) {
-                notify('error', err instanceof Error ? err.message : 'Deposit failed');
-                return false;
-              }
-            }}
-            onVerifyDeposit={async (paymentResult) => {
-              try {
-                const verified = await portalApi.verifyDepositRazorpay(paymentResult);
-                await refreshPortal(true, true);
-                notify('success', verified.fulfilled ? 'Razorpay credits added to wallet!' : 'Deposit submitted');
-                return verified.fulfilled;
-              } catch (err) {
-                notify('error', err instanceof Error ? err.message : 'Razorpay verification failed');
-                return false;
-              }
-            }}
-            onSyncDeposit={async (razorpayOrderId) => {
-              try {
-                const synced = await portalApi.syncDepositRazorpay(razorpayOrderId);
-                await refreshPortal(true, true);
-                notify(synced.fulfilled ? 'success' : 'info', synced.fulfilled ? 'Wallet credited from Razorpay!' : 'Payment still pending');
-                return synced.fulfilled;
-              } catch (err) {
-                notify('error', err instanceof Error ? err.message : 'Status check failed');
-                return false;
-              }
-            }}
-            onCancelDeposit={async (razorpayOrderId) => {
-              try {
-                await portalApi.cancelDepositRazorpay(razorpayOrderId);
-                await refreshPortal(true, true);
-              } catch {
-                // Non-fatal
-              }
-            }}
-            onNotify={notify}
           />
         )}
 
@@ -906,7 +831,7 @@ export const App: React.FC = () => {
                   try {
                     await portalApi.reviewDeposit({ depositId, decision });
                     await refreshPortal(true, true);
-                    notify('success', decision === 'COMPLETED' ? 'Razorpay verified & credited!' : 'Deposit cancelled');
+                    notify('success', decision === 'COMPLETED' ? 'Approved & credited!' : 'Deposit rejected');
                   } catch (err) {
                     notify('error', err instanceof Error ? err.message : 'Failed');
                   }
@@ -915,7 +840,7 @@ export const App: React.FC = () => {
                   try {
                     const res = await portalApi.reviewBuyerOrder({ orderId, decision });
                     await refreshPortal(true, true);
-                    notify('success', res.key ? `Issued ${res.key}` : decision === 'COMPLETED' ? 'Verified & fulfilled!' : 'Order cancelled');
+                    notify('success', res.key ? `Issued ${res.key}` : decision === 'COMPLETED' ? 'Fulfilled!' : 'Order rejected');
                   } catch (err) {
                     notify('error', err instanceof Error ? err.message : 'Failed');
                   }
@@ -942,7 +867,6 @@ export const App: React.FC = () => {
               <AdminSettingsView
                 system={data.system}
                 supplier={data.supplier}
-                razorpay={data.razorpay}
                 isRootOwner={currentUser.role === 'owner'}
                 onSaveSystem={async (next) => {
                   try {
@@ -962,26 +886,21 @@ export const App: React.FC = () => {
                     notify('error', err instanceof Error ? err.message : 'Failed');
                   }
                 }}
-                onSaveRazorpay={async (next) => {
-                  try {
-                    await portalApi.saveRazorpayConfig(next);
-                    await refreshPortal(true, true);
-                    notify('success', 'Razorpay gateway settings saved');
-                  } catch (err) {
-                    notify('error', err instanceof Error ? err.message : 'Failed');
-                  }
-                }}
               />
             )}
           </>
         )}
-        </>
-        )}
-        </Suspense>
-        <StorefrontFooter brandName={data.system.brandName} />
-      </main>
+            </div>
+            )}
+            </Suspense>
+            <StorefrontFooter brandName={data.system.brandName} />
+          </main>
 
-      {toast && <div className={`toast-banner ${toast.kind}`}>{toast.message}</div>}
-    </div>
+          {toast && <div className={`toast-banner ${toast.kind}`}>{toast.message}</div>}
+        </div>
+      )}
+
+      <CinemaHud engine={stageEngine} activeTheme={theme} onSelectTheme={setTheme} />
+    </>
   );
 };

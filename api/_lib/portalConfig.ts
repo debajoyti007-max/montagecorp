@@ -53,15 +53,6 @@ export interface SupplierBalanceSnapshot {
   syncedAt: string;
 }
 
-export interface RazorpayConfigPublic {
-  enabled: boolean;
-  keyId: string;
-  hasKeySecret: boolean;
-  maskedKeySecret: string;
-  hasWebhookSecret: boolean;
-  maskedWebhookSecret: string;
-}
-
 export interface DepositTier {
   id: string;
   payUsd: number;
@@ -101,7 +92,6 @@ export interface BuyerOrderRecord {
   amountInr: number;
   method: string;
   paymentRef?: string;
-  razorpayOrderId?: string;
   status: 'PENDING' | 'COMPLETED' | 'REJECTED';
   createdAt: string;
 }

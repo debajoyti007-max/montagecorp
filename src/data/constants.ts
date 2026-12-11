@@ -1,39 +1,64 @@
-import type { AccountPermissions, DepositTier, ThemePreset, PortalRole, NavPage } from '../types/portal.ts';
+import type {
+  AccountPermissions,
+  DepositTier,
+  NavPage,
+  PortalRole,
+  QualityPresetConfig,
+  QualityTier,
+  ThemeId,
+  ThemePreset
+} from '../types/portal.ts';
+
+function hexToUnitVec3(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '');
+  const n = parseInt(clean, 16);
+  if (Number.isNaN(n)) return [0.23, 0.51, 0.96];
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+}
+
+function makeThemePreset(
+  id: ThemeId,
+  label: string,
+  accent: string,
+  accentStrong: string,
+  accentSecondary: string,
+  rgbTuple: string,
+  btnInk: string,
+  glowAlpha = 0.54
+): ThemePreset {
+  return {
+    id,
+    label,
+    accent,
+    accentStrong,
+    accentSecondary,
+    gridColor: `rgba(${rgbTuple}, 0.06)`,
+    glowColor: `rgba(${rgbTuple}, ${glowAlpha})`,
+    softColor: `rgba(${rgbTuple}, 0.16)`,
+    rimColor: `rgba(${rgbTuple}, 0.42)`,
+    btnInk,
+    rgbTuple,
+    vec3: hexToUnitVec3(accent),
+    secVec3: hexToUnitVec3(accentSecondary)
+  };
+}
 
 export const THEME_PRESETS: ThemePreset[] = [
-  {
-    id: 'steel-cyan',
-    label: 'Steel Cyan',
-    accent: '#2ea8ff',
-    accentStrong: '#00d2ff',
-    gridColor: 'rgba(46, 168, 255, 0.055)',
-    glowColor: 'rgba(46, 168, 255, 0.14)'
-  },
-  {
-    id: 'emerald',
-    label: 'Emerald',
-    accent: '#10b981',
-    accentStrong: '#34d399',
-    gridColor: 'rgba(16, 185, 129, 0.055)',
-    glowColor: 'rgba(16, 185, 129, 0.14)'
-  },
-  {
-    id: 'slate-indigo',
-    label: 'Slate Indigo',
-    accent: '#6366f1',
-    accentStrong: '#818cf8',
-    gridColor: 'rgba(99, 102, 241, 0.055)',
-    glowColor: 'rgba(99, 102, 241, 0.14)'
-  },
-  {
-    id: 'crimson',
-    label: 'Crimson',
-    accent: '#ef4444',
-    accentStrong: '#f87171',
-    gridColor: 'rgba(239, 68, 68, 0.055)',
-    glowColor: 'rgba(239, 68, 68, 0.14)'
-  }
+  makeThemePreset('steel-cyan', 'Steel Cyan', '#2ea8ff', '#a8e1ff', '#38bdf8', '46, 168, 255', '#041224', 0.52),
+  makeThemePreset('crimson', 'Crimson', '#ff3b9a', '#ffd6eb', '#a855f7', '255, 59, 154', '#ffffff', 0.56),
+  makeThemePreset('gold', 'Gold', '#e2c17d', '#fff3d6', '#8e55ff', '226, 193, 125', '#08070b', 0.58),
+  makeThemePreset('cobalt', 'Cobalt', '#2b7fff', '#9fd0ff', '#38bdf8', '43, 127, 255', '#ffffff', 0.6),
+  makeThemePreset('violet', 'Violet', '#8e55ff', '#dec4ff', '#ec4899', '142, 85, 255', '#ffffff', 0.6),
+  makeThemePreset('emerald', 'Emerald', '#10b981', '#a7f3d0', '#06b6d4', '16, 185, 129', '#032015', 0.5),
+  makeThemePreset('silver', 'Silver', '#e2e8f0', '#ffffff', '#94a3b8', '226, 232, 240', '#050508', 0.42),
+  makeThemePreset('slate-indigo', 'Slate Indigo', '#6366f1', '#c7d2fe', '#a855f7', '99, 102, 241', '#ffffff', 0.55)
 ];
+
+export const QUALITY_PRESETS: Record<QualityTier, QualityPresetConfig> = {
+  high: { maxDpr: 2.0, uQuality: 2.0, particles: 72, fallbackParticles: 48 },
+  balanced: { maxDpr: 1.5, uQuality: 1.0, particles: 36, fallbackParticles: 30 },
+  eco: { maxDpr: 1.0, uQuality: 0.0, particles: 16, fallbackParticles: 18 }
+};
 
 export const DEPOSIT_TIERS: DepositTier[] = [
   { id: 'tier-1', payUsd: 1, creditUsd: 1, bonusBadge: '1:1 CREDIT' },

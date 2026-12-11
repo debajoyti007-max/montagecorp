@@ -7,23 +7,14 @@ import type {
   DepositTier,
   PendingPurchaseIntent,
   ProductItem,
-  RazorpayConfigPublic,
   SystemConfig
 } from '../types/portal.ts';
-import {
-  isRazorpayReady,
-  openRazorpayCheckout,
-  RazorpayCancelledError,
-  type RazorpayCheckoutSession,
-  type RazorpaySuccessResponse
-} from '../utils/razorpay.ts';
 import { BoltIcon, CloseIcon, CopyIcon, HistoryIcon, KeyIcon, LockIcon } from '../components/Icons.tsx';
 import { WalletDepositSection } from '../components/WalletDepositSection.tsx';
 
 export const BuyerStoreView: React.FC<{
   products: ProductItem[];
   system: SystemConfig;
-  razorpay?: RazorpayConfigPublic;
   isAuthenticated: boolean;
   loading?: boolean;
   userEmail?: string;
@@ -40,16 +31,13 @@ export const BuyerStoreView: React.FC<{
     buyerEmail: string;
     method: string;
     idempotencyKey?: string;
-  }) => Promise<{ order: BuyerOrderRecord; razorpay?: RazorpayCheckoutSession; remainingBalanceUsd?: number } | null>;
-  onVerifyRazorpay: (payload: RazorpaySuccessResponse) => Promise<BuyerOrderRecord | null>;
-  onCancelRazorpay?: (params: { orderId?: string; razorpayOrderId?: string }) => Promise<void>;
+  }) => Promise<{ order: BuyerOrderRecord; remainingBalanceUsd?: number } | null>;
   onNavigateOrders?: () => void;
   onNavigateWallet?: () => void;
   onNotify: (kind: 'success' | 'error' | 'info', msg: string) => void;
 }> = ({
   products,
   system,
-  razorpay,
   isAuthenticated,
   loading = false,
   userEmail = '',
@@ -61,8 +49,6 @@ export const BuyerStoreView: React.FC<{
   onConsumeInitialSelection,
   onRequireLogin,
   onPlaceOrder,
-  onVerifyRazorpay,
-  onCancelRazorpay,
   onNavigateOrders,
   onNavigateWallet,
   onNotify
@@ -73,20 +59,17 @@ export const BuyerStoreView: React.FC<{
   const [popupProduct, setPopupProduct] = useState<ProductItem | null>(null);
   const [selected, setSelected] = useState<{ product: ProductItem; planSlot: string; priceUsd: number } | null>(null);
   const [email, setEmail] = useState(userEmail);
-  const [method, setMethod] = useState<'WALLET' | 'RAZORPAY'>('RAZORPAY');
   const [receipt, setReceipt] = useState<BuyerOrderRecord | null>(null);
   const [busy, setBusy] = useState(false);
   const orderLockRef = useRef(false);
   const pendingOrderIdemKeysRef = useRef<Map<string, string>>(new Map());
   const debouncedSearch = useDebouncedValue(search, 200);
 
-  const rzpReady = isRazorpayReady(razorpay);
   const discountFactor =
     isAuthenticated && userDiscountPercent > 0 ? (100 - Math.min(90, Math.max(0, userDiscountPercent))) / 100 : 1;
   const effPriceUsd = selected ? (isOwner ? 0 : Math.round(selected.priceUsd * discountFactor * 100) / 100) : 0;
   const effPriceInr = effPriceUsd > 0 ? Math.max(1, Math.round(effPriceUsd * Math.max(1, system.usdtToInrRate))) : 0;
   const hasEnoughCredits = isOwner || (isAuthenticated && canBuyWithCredits && userBalanceUsd >= effPriceUsd);
-  const ownerFreeOrder = isOwner || effPriceUsd <= 0;
 
   useEscapeKey(Boolean(popupProduct), () => setPopupProduct(null));
   useEscapeKey(Boolean(selected), () => setSelected(null));
@@ -100,13 +83,11 @@ export const BuyerStoreView: React.FC<{
     const prod = active.find((p) => p.id === initialSelection.productId);
     const variant = prod?.variants.find((v) => v.slot === initialSelection.planSlot) ?? prod?.variants[0];
     if (prod && variant) {
-      const initEffPrice = isOwner ? 0 : Math.round(variant.priceUsd * discountFactor * 100) / 100;
-      setMethod(isOwner || initEffPrice <= 0 || (canBuyWithCredits && userBalanceUsd >= initEffPrice) ? 'WALLET' : 'RAZORPAY');
       setSelected({ product: prod, planSlot: variant.slot, priceUsd: variant.priceUsd });
       setPopupProduct(null);
     }
     onConsumeInitialSelection?.();
-  }, [isAuthenticated, isOwner, initialSelection, active, onConsumeInitialSelection, canBuyWithCredits, userBalanceUsd, discountFactor]);
+  }, [isAuthenticated, initialSelection, active, onConsumeInitialSelection]);
 
   const filtered = useMemo(() => {
     const q = debouncedSearch.trim().toLowerCase();
@@ -127,8 +108,6 @@ export const BuyerStoreView: React.FC<{
       });
       return;
     }
-    const planEffPrice = isOwner ? 0 : Math.round(priceUsd * discountFactor * 100) / 100;
-    setMethod(isOwner || planEffPrice <= 0 || (canBuyWithCredits && userBalanceUsd >= planEffPrice) ? 'WALLET' : 'RAZORPAY');
     setPopupProduct(null);
     setSelected({ product: prod, planSlot: slot, priceUsd });
   };
@@ -144,25 +123,18 @@ export const BuyerStoreView: React.FC<{
       });
       return;
     }
-    if (method === 'WALLET') {
-      if (!canBuyWithCredits) {
-        onNotify('error', 'Wallet credit purchases are disabled on your account.');
-        return;
-      }
-      if (userBalanceUsd < effPriceUsd) {
-        onNotify('error', `Insufficient wallet credits ($${userBalanceUsd.toFixed(2)} available, need $${effPriceUsd.toFixed(2)}).`);
-        return;
-      }
-    } else if (!rzpReady) {
-      onNotify('error', 'Razorpay payment gateway is not configured yet.');
+    if (!canBuyWithCredits) {
+      onNotify('error', 'Wallet credit purchases are disabled on your account.');
+      return;
+    }
+    if (!isOwner && userBalanceUsd < effPriceUsd) {
+      onNotify('error', `Insufficient wallet credits ($${userBalanceUsd.toFixed(2)} available, need $${effPriceUsd.toFixed(2)}).`);
       return;
     }
 
     orderLockRef.current = true;
     setBusy(true);
-    let pendingOrderId = '';
-    let pendingRzpOrderId = '';
-    const orderSig = `${selected.product.id}|${selected.planSlot}|${email.trim().toLowerCase()}|${method}`;
+    const orderSig = `${selected.product.id}|${selected.planSlot}|${email.trim().toLowerCase()}|WALLET`;
     let idempotencyKey = pendingOrderIdemKeysRef.current.get(orderSig);
     if (!idempotencyKey) {
       idempotencyKey = createClientIdempotencyKey('ord');
@@ -173,36 +145,15 @@ export const BuyerStoreView: React.FC<{
         productId: selected.product.id,
         planSlot: selected.planSlot,
         buyerEmail: email,
-        method,
+        method: 'WALLET',
         idempotencyKey
       });
       if (!res) return;
       pendingOrderIdemKeysRef.current.delete(orderSig);
-
-      if (method === 'RAZORPAY' && res.razorpay) {
-        pendingOrderId = res.order.id;
-        pendingRzpOrderId = res.razorpay.orderId;
-        setReceipt(res.order);
-        setSelected(null);
-        const paymentResult = await openRazorpayCheckout(res.razorpay);
-        const verifiedOrder = await onVerifyRazorpay(paymentResult);
-        if (verifiedOrder) {
-          setReceipt(verifiedOrder);
-        }
-      } else {
-        setReceipt(res.order);
-        setSelected(null);
-      }
+      setReceipt(res.order);
+      setSelected(null);
     } catch (err) {
-      if (err instanceof RazorpayCancelledError) {
-        if (pendingOrderId || pendingRzpOrderId) {
-          await onCancelRazorpay?.({ orderId: pendingOrderId, razorpayOrderId: pendingRzpOrderId });
-        }
-        setReceipt(null);
-        onNotify('info', 'Razorpay checkout cancelled.');
-      } else {
-        onNotify('error', err instanceof Error ? err.message : 'Checkout cancelled or failed');
-      }
+      onNotify('error', err instanceof Error ? err.message : 'Checkout failed');
     } finally {
       orderLockRef.current = false;
       setBusy(false);
@@ -213,13 +164,17 @@ export const BuyerStoreView: React.FC<{
     <div>
       <div className="page-split-head">
         <div>
+          <span className="serif-kicker">01 / Storefront</span>
           <h1 className="page-split-title">
             <BoltIcon size={19} />
             <span>Catalog</span>
           </h1>
           <p className="page-subtitle">Instant digital licenses delivered upon confirmation</p>
         </div>
-        <span className="rate-pill tabular">1 USD = ₹{system.usdtToInrRate}</span>
+        <span className="rate-pill tabular">
+          <span className="dot" />
+          <span>1 USD = ₹{system.usdtToInrRate}</span>
+        </span>
       </div>
 
       {receipt && (
@@ -251,7 +206,7 @@ export const BuyerStoreView: React.FC<{
           </div>
           <div className="mono-code" style={{ fontSize: 13, fontWeight: 700, color: '#8ee0ff' }}>
             {receipt.key === 'PENDING_REVIEW'
-              ? `Order ID: ${receipt.id} · Complete or verify Razorpay payment in My Orders`
+              ? `Order ID: ${receipt.id} · Pending confirmation in My Orders`
               : receipt.key}
           </div>
         </div>
@@ -420,7 +375,7 @@ export const BuyerStoreView: React.FC<{
                 }}
               >
                 <LockIcon size={14} />
-                <span>Choose any plan below — sign in on the next step to pay with Razorpay or Wallet.</span>
+                <span>Choose any plan below — sign in on the next step to complete checkout with Wallet Credits.</span>
               </div>
             )}
 
@@ -502,22 +457,18 @@ export const BuyerStoreView: React.FC<{
                   {isOwner ? ' (Owner)' : discountFactor < 1 ? ` (-${userDiscountPercent}%)` : ''}
                 </span>
               </div>
-              {method === 'WALLET' && (
-                <>
-                  <div className="summary-row">
-                    <span className="label">Wallet Balance:</span>
-                    <span className="val cyan tabular">${userBalanceUsd.toFixed(2)}</span>
-                  </div>
-                  <div className="summary-row">
-                    <span className="label">After Purchase:</span>
-                    <span className="val tabular" style={{ color: hasEnoughCredits ? '#49e6a8' : '#fda4af' }}>
-                      {hasEnoughCredits
-                        ? `$${(userBalanceUsd - effPriceUsd).toFixed(2)}`
-                        : `Need +$${(effPriceUsd - userBalanceUsd).toFixed(2)}`}
-                    </span>
-                  </div>
-                </>
-              )}
+              <div className="summary-row">
+                <span className="label">Wallet Balance:</span>
+                <span className="val cyan tabular">${userBalanceUsd.toFixed(2)}</span>
+              </div>
+              <div className="summary-row">
+                <span className="label">After Purchase:</span>
+                <span className="val tabular" style={{ color: hasEnoughCredits ? '#49e6a8' : '#fda4af' }}>
+                  {hasEnoughCredits
+                    ? `$${(userBalanceUsd - effPriceUsd).toFixed(2)}`
+                    : `Need +$${(effPriceUsd - userBalanceUsd).toFixed(2)}`}
+                </span>
+              </div>
             </div>
 
             <div className="field-group">
@@ -525,88 +476,58 @@ export const BuyerStoreView: React.FC<{
               <input type="email" className="text-input" value={email} onChange={(e) => setEmail(e.target.value)} required />
             </div>
 
-            <div className="field-group">
-              <label className="field-label">Payment Method</label>
-              <select
-                className="text-input"
-                value={method}
-                onChange={(e) => setMethod(e.target.value as 'WALLET' | 'RAZORPAY')}
-              >
-                {isAuthenticated && canBuyWithCredits && (
-                  <option value="WALLET">
-                    Wallet Credits (${userBalanceUsd.toFixed(2)}){hasEnoughCredits ? ' · Instant Key' : ' · Insufficient'}
-                  </option>
-                )}
-                {!ownerFreeOrder && (
-                  <option value="RAZORPAY">
-                    Razorpay (UPI · Cards · Wallets · NetBanking){rzpReady ? '' : ' · Offline'}
-                  </option>
-                )}
-              </select>
-            </div>
-
-            {method === 'WALLET' ? (
-              hasEnoughCredits ? (
-                <div style={{ fontSize: 12, color: '#49e6a8', marginBottom: 14 }}>
-                  Instant checkout: deducts ${effPriceUsd.toFixed(2)} from your wallet credits and delivers your license key immediately.
-                </div>
-              ) : (
-                <div
-                  style={{
-                    fontSize: 12,
-                    color: '#fda4af',
-                    marginBottom: 14,
-                    padding: '10px 12px',
-                    borderRadius: 10,
-                    background: 'rgba(244, 63, 94, 0.1)',
-                    border: '1px solid rgba(244, 63, 94, 0.35)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 10,
-                    flexWrap: 'wrap'
-                  }}
-                >
-                  <span>Insufficient credits (${userBalanceUsd.toFixed(2)} / ${effPriceUsd.toFixed(2)}).</span>
-                  {onNavigateWallet && (
-                    <button
-                      type="button"
-                      className="btn-ghost"
-                      style={{ height: 28, padding: '0 10px', fontSize: 11 }}
-                      onClick={() => {
-                        setSelected(null);
-                        onNavigateWallet();
-                      }}
-                    >
-                      Top Up via Razorpay
-                    </button>
-                  )}
-                </div>
-              )
-            ) : !rzpReady ? (
+            {!canBuyWithCredits ? (
               <div style={{ fontSize: 12, color: '#fda4af', marginBottom: 14 }}>
-                Razorpay payment gateway is not enabled yet. Contact the Owner or pay with Wallet Credits.
+                Wallet credit purchases are disabled on your account.
+              </div>
+            ) : hasEnoughCredits ? (
+              <div style={{ fontSize: 12, color: '#49e6a8', marginBottom: 14 }}>
+                Instant checkout: deducts ${effPriceUsd.toFixed(2)} from your wallet credits and delivers your license key immediately.
               </div>
             ) : (
-              <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginBottom: 14 }}>
-                Opens Razorpay Secure Checkout to pay ₹{effPriceInr} via UPI, Cards, or NetBanking with instant license delivery.
+              <div
+                style={{
+                  fontSize: 12,
+                  color: '#fda4af',
+                  marginBottom: 14,
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  background: 'rgba(244, 63, 94, 0.1)',
+                  border: '1px solid rgba(244, 63, 94, 0.35)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  flexWrap: 'wrap'
+                }}
+              >
+                <span>Insufficient credits (${userBalanceUsd.toFixed(2)} / ${effPriceUsd.toFixed(2)}).</span>
+                {onNavigateWallet && (
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    style={{ height: 28, padding: '0 10px', fontSize: 11 }}
+                    onClick={() => {
+                      setSelected(null);
+                      onNavigateWallet();
+                    }}
+                  >
+                    Open Wallet
+                  </button>
+                )}
               </div>
             )}
 
             <button
               type="submit"
               className="btn-emerald"
-              disabled={busy || (method === 'WALLET' ? !hasEnoughCredits : !rzpReady)}
+              disabled={busy || !canBuyWithCredits || !hasEnoughCredits}
             >
               {busy
-                ? method === 'WALLET'
-                  ? 'Issuing license...'
-                  : 'Opening Razorpay...'
-                : method === 'WALLET'
-                  ? hasEnoughCredits
-                    ? `Complete Purchase ($${effPriceUsd.toFixed(2)})`
-                    : 'Insufficient Wallet Credits'
-                  : `Pay ₹${effPriceInr} with Razorpay`}
+                ? 'Issuing license...'
+                : hasEnoughCredits
+                  ? `Complete Purchase ($${effPriceUsd.toFixed(2)})`
+                  : 'Insufficient Wallet Credits'}
             </button>
           </form>
         </div>
@@ -728,14 +649,12 @@ export const BuyerVerifyView: React.FC<{
 export const BuyerOrdersView: React.FC<{
   orders: BuyerOrderRecord[];
   products: ProductItem[];
-  onSyncRazorpayOrder?: (orderId: string) => Promise<void>;
   onTrackOrder: (orderId: string, buyerEmail: string) => Promise<BuyerOrderRecord | null>;
   onNotify: (kind: 'success' | 'error' | 'info', msg: string) => void;
-}> = ({ orders, products, onSyncRazorpayOrder, onTrackOrder, onNotify }) => {
+}> = ({ orders, products, onTrackOrder, onNotify }) => {
   const [orderId, setOrderId] = useState('');
   const [buyerEmail, setBuyerEmail] = useState('');
   const [tracked, setTracked] = useState<BuyerOrderRecord | null>(null);
-  const [syncingId, setSyncingId] = useState('');
   const [busy, setBusy] = useState(false);
   const trackLockRef = useRef(false);
 
@@ -788,23 +707,6 @@ export const BuyerOrdersView: React.FC<{
                   </div>
                 </div>
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  {o.status === 'PENDING' && o.razorpayOrderId && onSyncRazorpayOrder && (
-                    <button
-                      type="button"
-                      className="btn-ghost"
-                      disabled={syncingId === o.id}
-                      onClick={async () => {
-                        setSyncingId(o.id);
-                        try {
-                          await onSyncRazorpayOrder(o.id);
-                        } finally {
-                          setSyncingId('');
-                        }
-                      }}
-                    >
-                      {syncingId === o.id ? 'Checking...' : 'Verify Payment'}
-                    </button>
-                  )}
                   {o.status === 'COMPLETED' && (
                     <button
                       type="button"
@@ -914,15 +816,9 @@ export const BuyerWalletView: React.FC<{
   balanceUsd: number;
   tiers: DepositTier[];
   system: SystemConfig;
-  razorpay?: RazorpayConfigPublic;
   deposits: DepositRecord[];
   canAddCredits?: boolean;
-  onSubmitDeposit: (payload: { tier: DepositTier; method: string }) => Promise<{ razorpay?: RazorpayCheckoutSession } | boolean>;
-  onVerifyDeposit: (payload: RazorpaySuccessResponse) => Promise<boolean>;
-  onSyncDeposit?: (razorpayOrderId: string) => Promise<boolean>;
-  onCancelDeposit?: (razorpayOrderId: string) => Promise<void>;
-  onNotify?: (kind: 'success' | 'error' | 'info', msg: string) => void;
-}> = ({ balanceUsd, tiers, system, razorpay, deposits, canAddCredits = true, onSubmitDeposit, onVerifyDeposit, onSyncDeposit, onCancelDeposit, onNotify }) => {
+}> = ({ balanceUsd, tiers, system, deposits, canAddCredits = true }) => {
   if (!canAddCredits) {
     return (
       <div className="narrow-shell">
@@ -944,13 +840,7 @@ export const BuyerWalletView: React.FC<{
       balanceUsd={balanceUsd}
       tiers={tiers}
       system={system}
-      razorpay={razorpay}
       deposits={deposits}
-      onSubmitDeposit={onSubmitDeposit}
-      onVerifyDeposit={onVerifyDeposit}
-      onSyncDeposit={onSyncDeposit}
-      onCancelDeposit={onCancelDeposit}
-      onNotify={onNotify}
     />
   );
 };

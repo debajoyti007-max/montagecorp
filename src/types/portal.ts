@@ -21,15 +21,40 @@ export type NavPage =
   | 'buyer-verify'
   | 'buyer-orders';
 
-export type ThemeId = 'steel-cyan' | 'emerald' | 'slate-indigo' | 'crimson';
+export type ThemeId =
+  | 'steel-cyan'
+  | 'emerald'
+  | 'slate-indigo'
+  | 'crimson'
+  | 'silver'
+  | 'gold'
+  | 'cobalt'
+  | 'violet';
+
+export type QualityTier = 'high' | 'balanced' | 'eco';
+export type QualityPreference = 'auto' | QualityTier;
+
+export interface QualityPresetConfig {
+  maxDpr: number;
+  uQuality: number;
+  particles: number;
+  fallbackParticles: number;
+}
 
 export interface ThemePreset {
   id: ThemeId;
   label: string;
   accent: string;
   accentStrong: string;
+  accentSecondary: string;
   gridColor: string;
   glowColor: string;
+  softColor: string;
+  rimColor: string;
+  btnInk: string;
+  rgbTuple: string;
+  vec3: [number, number, number];
+  secVec3: [number, number, number];
 }
 
 export interface AccountPermissions {
@@ -116,7 +141,6 @@ export interface DepositRecord {
   payableInr: number;
   method: string;
   utr: string;
-  razorpayOrderId?: string;
   status: 'PENDING' | 'COMPLETED' | 'REJECTED';
   createdAt: string;
 }
@@ -148,7 +172,6 @@ export interface BuyerOrderRecord {
   amountInr: number;
   method: string;
   paymentRef?: string;
-  razorpayOrderId?: string;
   status: 'PENDING' | 'COMPLETED' | 'REJECTED';
   createdAt: string;
 }
@@ -188,15 +211,6 @@ export interface SupplierBalanceSnapshot {
   syncedAt: string;
 }
 
-export interface RazorpayConfigPublic {
-  enabled: boolean;
-  keyId: string;
-  hasKeySecret: boolean;
-  maskedKeySecret: string;
-  hasWebhookSecret: boolean;
-  maskedWebhookSecret: string;
-}
-
 export interface FinanceSummary {
   totalRevenueUsd: number;
   totalSupplierCostUsd: number;
@@ -230,7 +244,6 @@ export interface PortalBootstrapPayload {
   buyerOrders: BuyerOrderRecord[];
   shopBot: ShopBotConfig;
   system: SystemConfig;
-  razorpay?: RazorpayConfigPublic;
   supplier?: SupplierConfigPublic;
   supplierBalance?: SupplierBalanceSnapshot;
   financeSummary?: FinanceSummary;

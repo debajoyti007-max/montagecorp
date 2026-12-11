@@ -11,11 +11,9 @@ import type {
   LicenseKeyRecord,
   NavPage,
   ProductItem,
-  RazorpayConfigPublic,
   ShopBotConfig,
   SystemConfig
 } from '../types/portal.ts';
-import type { RazorpayCheckoutSession, RazorpaySuccessResponse } from '../utils/razorpay.ts';
 import { CreateAccountModal } from '../components/CreateAccountModal.tsx';
 
 import {
@@ -395,27 +393,17 @@ export const KeyGeneratorView: React.FC<{
 
 /* 3. Add Balance */
 export const AddBalanceView: React.FC<{
+  balanceUsd?: number;
   tiers: DepositTier[];
   system: SystemConfig;
-  razorpay?: RazorpayConfigPublic;
   deposits: DepositRecord[];
-  onSubmitDeposit: (payload: { tier: DepositTier; method: string }) => Promise<{ razorpay?: RazorpayCheckoutSession } | boolean>;
-  onVerifyDeposit: (payload: RazorpaySuccessResponse) => Promise<boolean>;
-  onSyncDeposit?: (razorpayOrderId: string) => Promise<boolean>;
-  onCancelDeposit?: (razorpayOrderId: string) => Promise<void>;
-  onNotify?: (kind: 'success' | 'error' | 'info', msg: string) => void;
-}> = ({ tiers, system, razorpay, deposits, onSubmitDeposit, onVerifyDeposit, onSyncDeposit, onCancelDeposit, onNotify }) => (
+}> = ({ balanceUsd, tiers, system, deposits }) => (
   <WalletDepositSection
     title="Wallet & Credits"
+    balanceUsd={balanceUsd}
     tiers={tiers}
     system={system}
-    razorpay={razorpay}
     deposits={deposits}
-    onSubmitDeposit={onSubmitDeposit}
-    onVerifyDeposit={onVerifyDeposit}
-    onSyncDeposit={onSyncDeposit}
-    onCancelDeposit={onCancelDeposit}
-    onNotify={onNotify}
   />
 );
 

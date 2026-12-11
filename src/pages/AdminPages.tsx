@@ -10,7 +10,6 @@ import type {
   LicenseKeyRecord,
   NavPage,
   ProductItem,
-  RazorpayConfigPublic,
   SupplierBalanceSnapshot,
   SupplierConfigPublic,
   SystemConfig
@@ -900,23 +899,25 @@ export const AdminDepositsView: React.FC<{
               </div>
               {d.status === 'PENDING' && (
                 <div style={{ display: 'flex', gap: 6 }}>
-                  <button
-                    type="button"
-                    className="btn-emerald"
-                    style={{ width: 'auto', height: 32, padding: '0 12px', fontSize: 11 }}
-                    disabled={reviewingIds.has(`dep:${d.id}`)}
-                    onClick={() => void runDepositReview(d.id, 'COMPLETED')}
-                  >
-                    {reviewingIds.has(`dep:${d.id}`) ? 'Working...' : d.method === 'Razorpay' ? 'Verify Razorpay' : 'Approve'}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-danger-outline"
-                    disabled={reviewingIds.has(`dep:${d.id}`)}
-                    onClick={() => void runDepositReview(d.id, 'REJECTED')}
-                  >
-                    {d.method === 'Razorpay' ? 'Cancel' : 'Reject'}
-                  </button>
+                    {d.method !== 'Razorpay' && (
+                      <button
+                        type="button"
+                        className="btn-emerald"
+                        style={{ width: 'auto', height: 32, padding: '0 12px', fontSize: 11 }}
+                        disabled={reviewingIds.has(`dep:${d.id}`)}
+                        onClick={() => void runDepositReview(d.id, 'COMPLETED')}
+                      >
+                        {reviewingIds.has(`dep:${d.id}`) ? 'Working...' : 'Approve'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn-danger-outline"
+                      disabled={reviewingIds.has(`dep:${d.id}`)}
+                      onClick={() => void runDepositReview(d.id, 'REJECTED')}
+                    >
+                      {d.method === 'Razorpay' ? 'Cancel' : 'Reject'}
+                    </button>
                 </div>
               )}
             </div>
@@ -948,15 +949,17 @@ export const AdminDepositsView: React.FC<{
               </div>
               {o.status === 'PENDING' && (
                 <div style={{ display: 'flex', gap: 6 }}>
-                  <button
-                    type="button"
-                    className="btn-emerald"
-                    style={{ width: 'auto', height: 32, padding: '0 12px', fontSize: 11 }}
-                    disabled={reviewingIds.has(`ord:${o.id}`)}
-                    onClick={() => void runOrderReview(o.id, 'COMPLETED')}
-                  >
-                    {reviewingIds.has(`ord:${o.id}`) ? 'Working...' : o.method === 'Razorpay' ? 'Verify Razorpay' : 'Approve & Mint'}
-                  </button>
+                  {o.method !== 'Razorpay' && (
+                    <button
+                      type="button"
+                      className="btn-emerald"
+                      style={{ width: 'auto', height: 32, padding: '0 12px', fontSize: 11 }}
+                      disabled={reviewingIds.has(`ord:${o.id}`)}
+                      onClick={() => void runOrderReview(o.id, 'COMPLETED')}
+                    >
+                      {reviewingIds.has(`ord:${o.id}`) ? 'Working...' : 'Approve & Mint'}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn-danger-outline"
@@ -1060,33 +1063,16 @@ export const AdminKeysView: React.FC<{
 export const AdminSettingsView: React.FC<{
   system: SystemConfig;
   supplier?: SupplierConfigPublic;
-  razorpay?: RazorpayConfigPublic;
   isRootOwner: boolean;
   onSaveSystem: (next: Partial<SystemConfig>) => Promise<void>;
   onSaveSupplier: (next: { apiUrl?: string; apiToken?: string; defaultMarkupPercent?: number }) => Promise<void>;
-  onSaveRazorpay: (next: {
-    enabled?: boolean;
-    keyId?: string;
-    keySecret?: string;
-    webhookSecret?: string;
-  }) => Promise<void>;
-}> = ({ system, supplier, razorpay, isRootOwner, onSaveSystem, onSaveSupplier, onSaveRazorpay }) => {
+}> = ({ system, supplier, isRootOwner, onSaveSystem, onSaveSupplier }) => {
   const [form, setForm] = useState(system);
   const [supUrl, setSupUrl] = useState(supplier?.apiUrl || 'https://sellerdashboard.store/api/v1');
   const [supToken, setSupToken] = useState('');
   const [supMarkup, setSupMarkup] = useState(String(supplier?.defaultMarkupPercent ?? 0));
-
-  const [rzpEnabled, setRzpEnabled] = useState(razorpay?.enabled ?? false);
-  const [rzpKeyId, setRzpKeyId] = useState(razorpay?.keyId || '');
-  const [rzpKeySecret, setRzpKeySecret] = useState('');
-  const [rzpWebhookSecret, setRzpWebhookSecret] = useState('');
-  const [savingSection, setSavingSection] = useState<'system' | 'supplier' | 'razorpay' | ''>('');
+  const [savingSection, setSavingSection] = useState<'system' | 'supplier' | ''>('');
   const saveLockRef = useRef(false);
-
-  const webhookEndpoint =
-    typeof window !== 'undefined' && !window.location.hostname.includes('-montage-crp.vercel.app')
-      ? `${window.location.origin}/api/payments/razorpay-webhook`
-      : 'https://montage-corporation.vercel.app/api/payments/razorpay-webhook';
 
   useEffect(() => {
     setForm(system);
@@ -1097,12 +1083,6 @@ export const AdminSettingsView: React.FC<{
     if (supplier.apiUrl) setSupUrl(supplier.apiUrl);
     setSupMarkup(String(supplier.defaultMarkupPercent ?? 0));
   }, [supplier]);
-
-  useEffect(() => {
-    if (!razorpay) return;
-    setRzpEnabled(razorpay.enabled);
-    if (razorpay.keyId) setRzpKeyId(razorpay.keyId);
-  }, [razorpay]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1129,26 +1109,6 @@ export const AdminSettingsView: React.FC<{
         defaultMarkupPercent: Math.max(0, Math.min(500, Number(supMarkup) || 0))
       });
       setSupToken('');
-    } finally {
-      saveLockRef.current = false;
-      setSavingSection('');
-    }
-  };
-
-  const handleSaveRazorpay = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (saveLockRef.current) return;
-    saveLockRef.current = true;
-    setSavingSection('razorpay');
-    try {
-      await onSaveRazorpay({
-        enabled: rzpEnabled,
-        keyId: rzpKeyId.trim(),
-        ...(rzpKeySecret.trim() ? { keySecret: rzpKeySecret.trim() } : {}),
-        ...(rzpWebhookSecret.trim() ? { webhookSecret: rzpWebhookSecret.trim() } : {})
-      });
-      setRzpKeySecret('');
-      setRzpWebhookSecret('');
     } finally {
       saveLockRef.current = false;
       setSavingSection('');
@@ -1252,62 +1212,6 @@ export const AdminSettingsView: React.FC<{
             </div>
             <button type="submit" className="btn-emerald" disabled={Boolean(savingSection)}>
               {savingSection === 'supplier' ? 'Saving...' : 'Save Supplier Config'}
-            </button>
-          </form>
-
-          <form className="cyber-frame" onSubmit={handleSaveRazorpay}>
-            <div className="page-split-head" style={{ marginBottom: 12 }}>
-              <strong style={{ fontSize: 13 }}>Razorpay Standard Checkout Gateway</strong>
-              <span className={`status-pill ${rzpEnabled && razorpay?.hasKeySecret ? 'active' : 'suspended'}`}>
-                {rzpEnabled && razorpay?.hasKeySecret ? 'Enabled' : 'Standby'}
-              </span>
-            </div>
-            <div className="summary-box" style={{ marginBottom: 12 }}>
-              <div className="summary-row">
-                <span className="label">Razorpay Webhook URL</span>
-                <span className="val mono-code" style={{ fontSize: 11 }}>{webhookEndpoint}</span>
-              </div>
-            </div>
-            <div className="field-group">
-              <label className="field-label">Razorpay Key ID</label>
-              <input
-                type="text"
-                className="text-input mono-code"
-                placeholder="rzp_test_... or rzp_live_..."
-                value={rzpKeyId}
-                onChange={(e) => setRzpKeyId(e.target.value)}
-              />
-            </div>
-            <div className="grid-2">
-              <div className="field-group">
-                <label className="field-label">Key Secret (AES-256 encrypted)</label>
-                <input
-                  type="password"
-                  className="text-input mono-code"
-                  placeholder={razorpay?.hasKeySecret ? `Configured (${razorpay.maskedKeySecret}) — enter to rotate` : 'Enter Razorpay Key Secret'}
-                  value={rzpKeySecret}
-                  onChange={(e) => setRzpKeySecret(e.target.value)}
-                />
-              </div>
-              <div className="field-group">
-                <label className="field-label">Webhook Secret (HMAC-SHA256)</label>
-                <input
-                  type="password"
-                  className="text-input mono-code"
-                  placeholder={razorpay?.hasWebhookSecret ? `Configured (${razorpay.maskedWebhookSecret})` : 'Optional Razorpay Webhook Secret'}
-                  value={rzpWebhookSecret}
-                  onChange={(e) => setRzpWebhookSecret(e.target.value)}
-                />
-              </div>
-            </div>
-            <div className="perm-grid" style={{ marginBottom: 14 }}>
-              <label className={`perm-tile ${rzpEnabled ? 'is-checked' : ''}`}>
-                <input type="checkbox" checked={rzpEnabled} onChange={(e) => setRzpEnabled(e.target.checked)} />
-                <span>Enable Razorpay Checkout</span>
-              </label>
-            </div>
-            <button type="submit" className="btn-primary" disabled={Boolean(savingSection)}>
-              {savingSection === 'razorpay' ? 'Saving...' : 'Save Razorpay Config'}
             </button>
           </form>
         </>

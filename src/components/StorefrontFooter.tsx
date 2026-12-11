@@ -70,7 +70,7 @@ export const StorefrontFooter: React.FC<{
               {SUPPORT_EMAIL}
             </a>
           </span>
-          <span>Payments powered by Razorpay (UPI · Cards · NetBanking)</span>
+          <span>Instant digital software licenses &amp; wallet credits</span>
         </div>
         <nav className="site-footer-links" aria-label="Legal Policies">
           {POLICY_TABS.map((item) => (
@@ -160,8 +160,8 @@ export const StorefrontFooter: React.FC<{
                       displayed duration validity and pricing in USD and INR prior to checkout.
                     </li>
                     <li>
-                      <strong>Instant Fulfillment:</strong> Upon confirmed Razorpay payment capture or wallet credit
-                      deduction, license keys are generated electronically and delivered in your account&apos;s{' '}
+                      <strong>Instant Fulfillment:</strong> Upon confirmed payment capture or wallet credit deduction,
+                      license keys are generated electronically and delivered in your account&apos;s{' '}
                       <strong>My Orders</strong> view.
                     </li>
                     <li>
@@ -185,12 +185,11 @@ export const StorefrontFooter: React.FC<{
                   <ul>
                     <li>
                       <strong>Information Collected:</strong> Username, checkout email address, order identifiers,
-                      device HWID verification status, and Razorpay payment/order reference IDs.
+                      device HWID verification status, and payment transaction reference IDs.
                     </li>
                     <li>
-                      <strong>Payment Security:</strong> Card numbers, UPI PINs, and banking credentials are processed
-                      directly by <strong>Razorpay</strong> under PCI-DSS compliant encryption and are never stored on
-                      our servers.
+                      <strong>Payment Security:</strong> Card numbers, UPI credentials, and bank details are handled
+                      strictly by our integrated payment provider and are never stored on our servers.
                     </li>
                     <li>
                       <strong>No Third-Party Sharing:</strong> Customer emails and order logs are never sold or shared
@@ -212,18 +211,18 @@ export const StorefrontFooter: React.FC<{
                   </p>
                   <ul>
                     <li>
-                      <strong>Cancelled Checkouts:</strong> Closing or cancelling the Razorpay modal before payment
+                      <strong>Cancelled Checkouts:</strong> Closing or cancelling a checkout modal before payment
                       completion cancels the pending request with zero charge.
                     </li>
                     <li>
                       <strong>Payment Captured Without Key Delivery:</strong> If payment was debited and fulfillment did
-                      not appear right away, open <strong>My Orders</strong> and click <strong>Verify Payment</strong>,
-                      or contact support with your Razorpay Payment ID for instant issuance or reversal.
+                      not appear right away, open <strong>My Orders</strong> or contact support with your payment reference
+                      ID for instant issuance or reversal.
                     </li>
                     <li>
                       <strong>Refund Eligibility:</strong> Full refunds are issued if a verified payment fails key
                       delivery (e.g., out-of-stock upstream failure) or if a duplicate payment occurred. Approved refunds
-                      are returned to the original payment method via Razorpay within <strong>5–7 business days</strong>.
+                      are returned to the original payment method within <strong>5–7 business days</strong>.
                     </li>
                     <li>
                       <strong>Non-Refundable Cases:</strong> Valid, activated license keys that have already been bound

@@ -38,10 +38,6 @@
       "destination": "/api/router?route=buyer/:action"
     },
     {
-      "source": "/api/payments/:action",
-      "destination": "/api/router?route=payments/:action"
-    },
-    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }

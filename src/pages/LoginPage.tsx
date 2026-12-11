@@ -63,6 +63,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     <div className="login-wrap">
       <div className="narrow-shell" style={{ width: '100%' }}>
         <div className="section-hero-title" style={{ marginBottom: 20 }}>
+          <span className="serif-kicker">Portal Access</span>
           <h1>
             <span className="brand-mark-dot" />
             <span>Montage Corporation</span>

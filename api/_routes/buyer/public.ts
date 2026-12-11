@@ -1,9 +1,6 @@
 import crypto from 'node:crypto';
-import { submitDepositRequest } from '../../_lib/depositHelper.js';
 import { roundMoney, type BuyerOrderRecord } from '../../_lib/portalConfig.js';
 import { enforceRateLimit } from '../../_lib/rateLimit.js';
-import { createRazorpayOrder, loadRazorpaySettings } from '../../_lib/razorpay.js';
-import { cancelPendingRazorpayTransaction, verifyAndFulfillRazorpayPayment } from '../../_lib/razorpayFulfill.js';
 import {
   errorResponse,
   handleRouteError,
@@ -50,7 +47,7 @@ interface BuyerOrderFullRow {
 export async function POST(request: Request): Promise<Response> {
   try {
     const body = await readJsonBody<{
-      action?: 'verify' | 'reset_hwid' | 'order' | 'deposit' | 'verify_razorpay' | 'sync_razorpay' | 'cancel_razorpay' | 'track_order';
+      action?: 'verify' | 'reset_hwid' | 'order' | 'deposit' | 'track_order';
       orderId?: string;
       licenseKey?: string;
       productId?: string;
@@ -59,10 +56,6 @@ export async function POST(request: Request): Promise<Response> {
       method?: string;
       idempotencyKey?: string;
       tier?: unknown;
-      razorpay_order_id?: string;
-      razorpay_payment_id?: string;
-      razorpay_signature?: string;
-      razorpayOrderId?: string;
     }>(request);
 
     if (body.action === 'verify') {
@@ -158,86 +151,10 @@ export async function POST(request: Request): Promise<Response> {
         message: 'Too many wallet top-ups initiated. Please wait a moment and try again.'
       });
       if (depGate.blockedResponse) return depGate.blockedResponse;
-      return await submitDepositRequest({
-        actor,
-        tierInput: body.tier,
-        methodRaw: typeof body.method === 'string' ? body.method.trim() : 'RAZORPAY',
-        metadataKind: 'buyer_deposit'
-      });
-    }
-
-    if (body.action === 'cancel_razorpay') {
-      const actor = await resolveSessionAccount(request);
-      if (!actor) return errorResponse('Unauthorized: Sign in required.', 401);
-      const cancelRes = await cancelPendingRazorpayTransaction({
-        razorpayOrderId: body.razorpay_order_id || body.razorpayOrderId,
-        orderId: body.orderId,
-        actorUsername: actor.username,
-        actorRole: actor.role
-      });
-      return jsonResponse({ success: true, ...cancelRes });
-    }
-
-    if (body.action === 'verify_razorpay' || body.action === 'sync_razorpay') {
-      const actor = await resolveSessionAccount(request);
-      if (!actor) return errorResponse('Unauthorized: Sign in required.', 401);
-
-      let rzpOrderId = (body.razorpay_order_id || body.razorpayOrderId || '').trim();
-      if (!rzpOrderId && body.orderId) {
-        const cleanOrderId = body.orderId.trim().toUpperCase();
-        const rows = await sbFetch<BuyerOrderFullRow[]>(
-          `/rest/v1/montage_buyer_orders?id=eq.${encodeURIComponent(cleanOrderId)}&select=id,buyer_username,payment_ref,method,status&limit=1`
-        );
-        const ord = Array.isArray(rows) ? rows[0] : null;
-        if (!ord) return errorResponse('Order not found.', 404);
-        const isPriv = actor.role === 'owner';
-        if (!isPriv && ord.buyer_username.trim().toLowerCase() !== actor.username.toLowerCase()) {
-          return errorResponse('Forbidden: Cannot inspect another account order.', 403);
-        }
-        if (ord.status === 'COMPLETED') {
-          const full = await sbFetch<BuyerOrderFullRow[]>(
-            `/rest/v1/montage_buyer_orders?id=eq.${encodeURIComponent(cleanOrderId)}&select=id,buyer_username,buyer_email,product_name,plan_slot,amount_usd,amount_inr,method,payment_ref,status,license_key,created_at&limit=1`
-          );
-          const f = full?.[0];
-          if (f) {
-            return jsonResponse({
-              success: true,
-              fulfilled: true,
-              kind: 'buyer_order',
-              order: {
-                id: f.id,
-                buyerUsername: f.buyer_username,
-                buyerEmail: f.buyer_email,
-                key: f.license_key,
-                productName: f.product_name,
-                planDuration: f.plan_slot,
-                amountUsd: roundMoney(Number(f.amount_usd) || 0),
-                amountInr: roundMoney(Number(f.amount_inr) || 0),
-                method: f.method,
-                paymentRef: f.payment_ref || '',
-                status: 'COMPLETED',
-                createdAt: f.created_at
-              }
-            });
-          }
-        }
-        rzpOrderId = (ord.payment_ref || '').trim();
-      }
-
-      if (!rzpOrderId) {
-        return errorResponse('Razorpay order ID is required.', 400);
-      }
-
-      const res = await verifyAndFulfillRazorpayPayment({
-        razorpayOrderId: rzpOrderId,
-        razorpayPaymentId: body.razorpay_payment_id,
-        signature: body.razorpay_signature,
-        verifyMode: body.action === 'verify_razorpay' ? 'checkout' : 'sync',
-        actorUsername: actor.username,
-        actorRole: actor.role
-      });
-
-      return jsonResponse({ success: true, ...res });
+      return errorResponse(
+        'External deposit payment gateway is not configured yet. Contact the Owner to add wallet credits manually.',
+        503
+      );
     }
 
     if (body.action === 'order') {
@@ -259,14 +176,14 @@ export async function POST(request: Request): Promise<Response> {
       const buyerEmail = (
         typeof body.buyerEmail === 'string' && body.buyerEmail.trim() ? body.buyerEmail.trim() : actor.email
       ).toLowerCase();
-      const methodRaw = typeof body.method === 'string' ? body.method.trim() : 'RAZORPAY';
+      const methodRaw = typeof body.method === 'string' ? body.method.trim().toUpperCase() : 'WALLET';
 
       if (!buyerEmail || !buyerEmail.includes('@')) {
         return errorResponse('Valid email address is required.', 400);
       }
 
-      if (methodRaw !== 'WALLET' && methodRaw !== 'RAZORPAY') {
-        return errorResponse('Razorpay and Wallet Credits are the only supported checkout methods.', 400);
+      if (methodRaw !== 'WALLET') {
+        return errorResponse('External payment gateway is not configured yet. Please complete checkout with Wallet Credits.', 400);
       }
 
       const cleanIdem =
@@ -275,11 +192,7 @@ export async function POST(request: Request): Promise<Response> {
           : '';
       const buyerOrderIdemKey = cleanIdem ? `buyer_ord:${actor.username.toLowerCase()}:${cleanIdem}` : '';
 
-      const [products, system, rzpCfg] = await Promise.all([
-        loadProducts(),
-        loadSystemConfig(),
-        loadRazorpaySettings()
-      ]);
+      const [products, system] = await Promise.all([loadProducts(), loadSystemConfig()]);
 
       const prod = products.find(
         (p) =>
@@ -300,25 +213,10 @@ export async function POST(request: Request): Promise<Response> {
       }
 
       const orderId = `MC_ORD_${crypto.randomBytes(5).toString('hex').toUpperCase()}`;
-      const discountPct = actor.role === 'owner' ? 0 : Math.min(90, Math.max(0, actor.discountPercent ?? 0));
-      const amountUsd =
-        actor.role === 'owner'
-          ? 0
-          : roundMoney(variant.priceUsd * ((100 - discountPct) / 100));
-      const amountInr = amountUsd > 0 ? Math.max(1, roundMoney(amountUsd * Math.max(1, system.usdtToInrRate))) : 0;
-      const supplierCostUsd = roundMoney(variant.supplierPriceUsd ?? 0);
       const nowIso = new Date().toISOString();
 
-      if (methodRaw === 'WALLET' && actor.role !== 'owner' && !actor.permissions.generateKeys) {
+      if (actor.role !== 'owner' && !actor.permissions.generateKeys) {
         return errorResponse('Permission denied: Wallet credit purchases are disabled on your account.', 403);
-      }
-      if (methodRaw === 'RAZORPAY') {
-        if (!rzpCfg.enabled) {
-          return errorResponse('Razorpay payment gateway is not enabled yet.', 400);
-        }
-        if (amountInr < 1) {
-          return errorResponse('Use Wallet Credits for $0 orders.', 400);
-        }
       }
 
       let reservedOrderIdem = false;
@@ -360,91 +258,20 @@ export async function POST(request: Request): Promise<Response> {
       }
 
       try {
-        if (methodRaw === 'WALLET') {
-          const minted = await mintLicenseKeys({
-            actor,
-            productId: prod.id,
-            planSlot: variant.slot,
-            durationId: variant.durationId,
-            quantity: 1,
-            devicesMax: 1,
-            prefix: 'MONTAGE',
-            idempotencyKey: buyerOrderIdemKey || orderId
-          });
-
-          const issuedKey = minted.keys[0] || '';
-          const paidUsd = roundMoney(minted.totalCostUsd);
-          const paidInr = paidUsd > 0 ? Math.max(1, roundMoney(paidUsd * Math.max(1, system.usdtToInrRate))) : 0;
-
-          await sbFetch('/rest/v1/montage_buyer_orders', {
-            method: 'POST',
-            headers: { Prefer: 'return=minimal' },
-            body: JSON.stringify({
-              id: orderId,
-              buyer_username: actor.username,
-              buyer_email: buyerEmail,
-              product_id: prod.id,
-              product_name: prod.name,
-              plan_slot: variant.slot,
-              plan_days: variant.days,
-              duration_id: variant.durationId ?? 0,
-              supplier_cost_usd: roundMoney(minted.supplierCostUsd),
-              amount_usd: paidUsd,
-              amount_inr: paidInr,
-              method: 'Wallet Credits',
-              payment_ref: issuedKey || orderId,
-              status: 'COMPLETED',
-              license_key: issuedKey,
-              created_at: nowIso,
-              updated_at: nowIso
-            })
-          });
-
-          const order: BuyerOrderRecord = {
-            id: orderId,
-            buyerUsername: actor.username,
-            buyerEmail,
-            key: issuedKey,
-            productName: prod.name,
-            planDuration: variant.slot,
-            amountUsd: paidUsd,
-            amountInr: paidInr,
-            method: 'Wallet Credits',
-            paymentRef: issuedKey || orderId,
-            status: 'COMPLETED',
-            createdAt: nowIso
-          };
-
-          const walletPayload = {
-            success: true,
-            order,
-            remainingBalanceUsd: minted.remainingBalanceUsd
-          };
-          if (buyerOrderIdemKey) {
-            await sbFetch('/rest/v1/montage_idempotency?on_conflict=idem_key', {
-              method: 'POST',
-              headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-              body: JSON.stringify({
-                idem_key: buyerOrderIdemKey,
-                actor_username: actor.username,
-                response_json: walletPayload
-              })
-            }).catch(() => {});
-          }
-          return jsonResponse(walletPayload);
-        }
-
-        const rzpOrder = await createRazorpayOrder({
-          receipt: orderId,
-          amountInr,
-          notes: {
-            kind: 'buyer_order',
-            internal_id: orderId,
-            product_id: prod.id,
-            plan_slot: variant.slot,
-            username: actor.username
-          }
+        const minted = await mintLicenseKeys({
+          actor,
+          productId: prod.id,
+          planSlot: variant.slot,
+          durationId: variant.durationId,
+          quantity: 1,
+          devicesMax: 1,
+          prefix: 'MONTAGE',
+          idempotencyKey: buyerOrderIdemKey || orderId
         });
+
+        const issuedKey = minted.keys[0] || '';
+        const paidUsd = roundMoney(minted.totalCostUsd);
+        const paidInr = paidUsd > 0 ? Math.max(1, roundMoney(paidUsd * Math.max(1, system.usdtToInrRate))) : 0;
 
         await sbFetch('/rest/v1/montage_buyer_orders', {
           method: 'POST',
@@ -458,65 +285,37 @@ export async function POST(request: Request): Promise<Response> {
             plan_slot: variant.slot,
             plan_days: variant.days,
             duration_id: variant.durationId ?? 0,
-            supplier_cost_usd: supplierCostUsd,
-            amount_usd: amountUsd,
-            amount_inr: amountInr,
-            method: 'Razorpay',
-            payment_ref: rzpOrder.razorpayOrderId,
-            status: 'PENDING',
-            license_key: 'PENDING_REVIEW',
+            supplier_cost_usd: roundMoney(minted.supplierCostUsd),
+            amount_usd: paidUsd,
+            amount_inr: paidInr,
+            method: 'Wallet Credits',
+            payment_ref: issuedKey || orderId,
+            status: 'COMPLETED',
+            license_key: issuedKey,
             created_at: nowIso,
             updated_at: nowIso
           })
         });
 
-        await sbFetch('/rest/v1/montage_idempotency?on_conflict=idem_key', {
-          method: 'POST',
-          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-          body: JSON.stringify({
-            idem_key: `rzp_order:${rzpOrder.razorpayOrderId}`,
-            actor_username: actor.username,
-            response_json: {
-              kind: 'buyer_order',
-              internalId: orderId,
-              amountPaise: rzpOrder.amountPaise,
-              username: actor.username
-            }
-          })
-        }).catch(() => {});
-
         const order: BuyerOrderRecord = {
           id: orderId,
           buyerUsername: actor.username,
           buyerEmail,
-          key: 'PENDING_REVIEW',
+          key: issuedKey,
           productName: prod.name,
           planDuration: variant.slot,
-          amountUsd,
-          amountInr,
-          method: 'Razorpay',
-          paymentRef: rzpOrder.razorpayOrderId,
-          razorpayOrderId: rzpOrder.razorpayOrderId,
-          status: 'PENDING',
+          amountUsd: paidUsd,
+          amountInr: paidInr,
+          method: 'Wallet Credits',
+          paymentRef: issuedKey || orderId,
+          status: 'COMPLETED',
           createdAt: nowIso
         };
 
-        const rzpResponsePayload = {
+        const walletPayload = {
           success: true,
           order,
-          razorpay: {
-            keyId: rzpOrder.keyId,
-            orderId: rzpOrder.razorpayOrderId,
-            amountPaise: rzpOrder.amountPaise,
-            currency: rzpOrder.currency,
-            name: system.brandName || 'MONTAGE CORPORATION',
-            description: `${prod.name} · ${variant.slot}`,
-            receiptId: orderId,
-            prefill: {
-              name: actor.username,
-              email: buyerEmail
-            }
-          }
+          remainingBalanceUsd: minted.remainingBalanceUsd
         };
         if (buyerOrderIdemKey) {
           await sbFetch('/rest/v1/montage_idempotency?on_conflict=idem_key', {
@@ -525,11 +324,11 @@ export async function POST(request: Request): Promise<Response> {
             body: JSON.stringify({
               idem_key: buyerOrderIdemKey,
               actor_username: actor.username,
-              response_json: rzpResponsePayload
+              response_json: walletPayload
             })
           }).catch(() => {});
         }
-        return jsonResponse(rzpResponsePayload);
+        return jsonResponse(walletPayload);
       } catch (ordErr) {
         if (reservedOrderIdem && buyerOrderIdemKey) {
           await sbFetch(`/rest/v1/montage_idempotency?idem_key=eq.${encodeURIComponent(buyerOrderIdemKey)}`, {

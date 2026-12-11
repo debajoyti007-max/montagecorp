@@ -26,8 +26,7 @@ const ROUTE_MAP = new Map([
   ['/api/deposits', 'router.js'],
   ['/api/accounts/manage', 'router.js'],
   ['/api/admin/action', 'router.js'],
-  ['/api/buyer/public', 'router.js'],
-  ['/api/payments/razorpay-webhook', 'router.js']
+  ['/api/buyer/public', 'router.js']
 ]);
 
 const server = http.createServer(async (req, res) => {

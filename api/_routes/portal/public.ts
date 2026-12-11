@@ -2,7 +2,6 @@ import {
   DEFAULT_SHOP_BOT,
   DEPOSIT_TIERS
 } from '../../_lib/portalConfig.js';
-import { loadRazorpaySettings } from '../../_lib/razorpay.js';
 import { stripSupplierMarginsForPublic } from '../../_lib/supplier.js';
 import {
   getOriginFromRequest,
@@ -13,10 +12,9 @@ import {
 
 export async function buildPublicPortalPayload(origin: string, bypassCache = false) {
   const needsOwnerCheck = Boolean(process.env.MONTAGE_SETUP_KEY?.trim());
-  const [products, system, razorpaySettings, ownerRows] = await Promise.all([
+  const [products, system, ownerRows] = await Promise.all([
     loadProducts(bypassCache),
     loadSystemConfig(bypassCache),
-    loadRazorpaySettings(bypassCache),
     needsOwnerCheck
       ? sbFetch<{ id: string }[]>('/rest/v1/montage_accounts?role=eq.owner&select=id&limit=1')
       : Promise.resolve([{ id: 'configured' }])
@@ -27,20 +25,10 @@ export async function buildPublicPortalPayload(origin: string, bypassCache = fal
     apiBaseUrl: system.apiBaseUrl || (origin ? `${origin}/api/v1` : '')
   };
   const needsOwnerSetup = needsOwnerCheck && (!ownerRows || ownerRows.length === 0);
-  const safeRazorpayPublic = {
-    enabled: razorpaySettings.publicConfig.enabled,
-    keyId: razorpaySettings.publicConfig.enabled ? razorpaySettings.publicConfig.keyId : '',
-    hasKeySecret: razorpaySettings.publicConfig.hasKeySecret,
-    maskedKeySecret: '',
-    hasWebhookSecret: razorpaySettings.publicConfig.hasWebhookSecret,
-    maskedWebhookSecret: ''
-  };
 
   return {
     products,
     hydratedSystem,
-    razorpaySettings,
-    safeRazorpayPublic,
     needsOwnerSetup,
     publicBody: {
       user: null,
@@ -54,7 +42,6 @@ export async function buildPublicPortalPayload(origin: string, bypassCache = fal
       buyerOrders: [],
       shopBot: { ...DEFAULT_SHOP_BOT },
       system: hydratedSystem,
-      razorpay: safeRazorpayPublic,
       depositTiers: DEPOSIT_TIERS
     }
   };

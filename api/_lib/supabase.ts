@@ -397,7 +397,7 @@ export async function loadConfigMap(bypassCache = false): Promise<Record<string,
     45_000,
     async () => {
       const rows = await sbFetch<{ key: string; value: Record<string, unknown> }[]>(
-        '/rest/v1/montage_config?key=in.(system_settings,razorpay_settings,supplier_settings)&select=key,value'
+        '/rest/v1/montage_config?key=in.(system_settings,supplier_settings)&select=key,value'
       );
       const out: Record<string, Record<string, unknown>> = {};
       for (const row of rows ?? []) {

@@ -16,10 +16,7 @@ import {
   sanitizePermissions,
   sanitizePrefix
 } from '../.api-dist/_lib/portalConfig.js';
-import {
-  verifyRazorpayCheckoutSignature,
-  verifyRazorpayWebhookSignature
-} from '../.api-dist/_lib/razorpay.js';
+import { fulfillBuyerOrderOnce } from '../.api-dist/_lib/buyerFulfill.js';
 import {
   enforceRateLimit,
   getClientIpFingerprint,
@@ -335,65 +332,22 @@ test('Buyer role is blocked from reseller/admin actions and can self-register cl
   }
 });
 
-test('Razorpay webhook and checkout signature verify HMAC-SHA256 and fulfill orders atomically', async () => {
+test('fulfillBuyerOrderOnce caches acquired supplier key and recovers cleanly after transient DB failure', async () => {
   const prevFetch = globalThis.fetch;
   const prevUrl = process.env.SUPABASE_URL;
   const prevKey = process.env.SUPABASE_SECRET_KEY;
-  const prevRzpEn = process.env.RAZORPAY_ENABLED;
-  const prevRzpId = process.env.RAZORPAY_KEY_ID;
-  const prevRzpSec = process.env.RAZORPAY_KEY_SECRET;
-  const prevRzpWh = process.env.RAZORPAY_WEBHOOK_SECRET;
   const prevSupUrl = process.env.SUPPLIER_API_URL;
   const prevSupTok = process.env.SUPPLIER_API_TOKEN;
 
   process.env.SUPABASE_URL = 'https://mock-sb.supabase.co';
   process.env.SUPABASE_SECRET_KEY = 'mock-secret-key-value';
-  process.env.RAZORPAY_ENABLED = 'true';
-  process.env.RAZORPAY_KEY_ID = 'rzp_test_MockKey123';
-  process.env.RAZORPAY_KEY_SECRET = 'sec_test_MockSecret123';
-  process.env.RAZORPAY_WEBHOOK_SECRET = 'whsec_test_montage_123';
   process.env.SUPPLIER_API_URL = 'https://mock-supplier.example/api/v1';
   process.env.SUPPLIER_API_TOKEN = 'mock-sup-tok';
-
-  const checkoutSig = crypto
-    .createHmac('sha256', 'sec_test_MockSecret123')
-    .update('order_Sig1|pay_Sig1')
-    .digest('hex');
-  assert.equal(
-    verifyRazorpayCheckoutSignature({
-      orderId: 'order_Sig1',
-      paymentId: 'pay_Sig1',
-      signature: checkoutSig,
-      keySecret: 'sec_test_MockSecret123'
-    }),
-    true
-  );
-  assert.equal(
-    verifyRazorpayCheckoutSignature({
-      orderId: 'order_Sig1',
-      paymentId: 'pay_Sig1',
-      signature: 'bad_sig',
-      keySecret: 'sec_test_MockSecret123'
-    }),
-    false
-  );
 
   let reviewCalledWithKey = '';
   let supplierMintCount = 0;
   let reviewAttemptCount = 0;
-  let orderCompleted = false;
-  const processedDeliveries = new Set();
   const idemStore = new Map();
-  idemStore.set('rzp_order:order_RzpWh1', {
-    idem_key: 'rzp_order:order_RzpWh1',
-    response_json: {
-      kind: 'buyer_order',
-      internalId: 'MC_ORD_RZP1',
-      amountPaise: 9000,
-      username: 'buyer_rzp'
-    },
-    created_at: new Date().toISOString()
-  });
 
   globalThis.fetch = async (input, init) => {
     const url = String(input);
@@ -405,13 +359,7 @@ test('Razorpay webhook and checkout signature verify HMAC-SHA256 and fulfill ord
     }
     if (url.includes('/rest/v1/montage_idempotency?idem_key=eq.') && method === 'GET') {
       const keyParam = decodeURIComponent(url.split('idem_key=eq.')[1].split('&')[0]);
-      if (processedDeliveries.has(keyParam)) {
-        return new Response(JSON.stringify([{ idem_key: keyParam }]), { status: 200 });
-      }
-      if (idemStore.has(keyParam)) {
-        return new Response(JSON.stringify([idemStore.get(keyParam)]), { status: 200 });
-      }
-      return new Response(JSON.stringify([]), { status: 200 });
+      return new Response(JSON.stringify(idemStore.has(keyParam) ? [idemStore.get(keyParam)] : []), { status: 200 });
     }
     if (url.includes('/rest/v1/montage_idempotency?idem_key=eq.') && method === 'PATCH') {
       const keyParam = decodeURIComponent(url.split('idem_key=eq.')[1]);
@@ -424,45 +372,11 @@ test('Razorpay webhook and checkout signature verify HMAC-SHA256 and fulfill ord
       return new Response(null, { status: 204 });
     }
     if (url.includes('/rest/v1/montage_idempotency')) {
-      if (url.includes('on_conflict')) {
-        processedDeliveries.add(body.idem_key);
-        return new Response('', { status: 201 });
-      }
       if (idemStore.has(body.idem_key)) {
         return new Response(JSON.stringify({ message: 'duplicate key value' }), { status: 409 });
       }
       idemStore.set(body.idem_key, { idem_key: body.idem_key, response_json: body.response_json, created_at: body.created_at });
       return new Response('', { status: 201 });
-    }
-    if (url.includes('/rest/v1/montage_buyer_orders?payment_ref=eq.') || url.includes('/rest/v1/montage_deposits?utr=eq.')) {
-      return new Response(JSON.stringify([]), { status: 200 });
-    }
-    if (url.includes('/rest/v1/montage_buyer_orders?id=eq.MC_ORD_RZP1&select=')) {
-      return new Response(
-        JSON.stringify([
-          {
-            id: 'MC_ORD_RZP1',
-            buyer_username: 'buyer_rzp',
-            buyer_email: 'buyer@example.com',
-            product_id: 'sup-100001-alpha',
-            product_name: 'Alpha Regedit iOS',
-            plan_slot: 'WRONG_REASSIGNED_SLOT',
-            duration_id: 65,
-            supplier_cost_usd: 0.3,
-            amount_usd: 1,
-            amount_inr: 90,
-            method: 'Razorpay',
-            payment_ref: orderCompleted ? 'pay_Rzp1' : 'order_RzpWh1',
-            status: orderCompleted ? 'COMPLETED' : 'PENDING',
-            license_key: orderCompleted ? reviewCalledWithKey : 'PENDING_REVIEW',
-            created_at: '2026-12-09T00:00:00Z'
-          }
-        ]),
-        { status: 200 }
-      );
-    }
-    if (url.includes('/rest/v1/montage_buyer_orders?id=eq.MC_ORD_RZP1')) {
-      return new Response(null, { status: 204 });
     }
     if (url.includes('/rest/v1/montage_products')) {
       return new Response(
@@ -488,7 +402,7 @@ test('Razorpay webhook and checkout signature verify HMAC-SHA256 and fulfill ord
     if (url.endsWith('/generate_key.php')) {
       supplierMintCount += 1;
       assert.equal(body.duration_id, 65);
-      return new Response(JSON.stringify({ ok: true, keys: ['RZP-FULFILLED-KEY-88'] }), { status: 200 });
+      return new Response(JSON.stringify({ ok: true, keys: ['FULFILLED-KEY-88'] }), { status: 200 });
     }
     if (url.includes('/rest/v1/montage_accounts?role=eq.owner')) {
       return new Response(JSON.stringify([{ username: 'mc_owner' }]), { status: 200 });
@@ -499,89 +413,36 @@ test('Razorpay webhook and checkout signature verify HMAC-SHA256 and fulfill ord
         return new Response(JSON.stringify({ success: false, error: 'Transient DB timeout' }), { status: 200 });
       }
       reviewCalledWithKey = body.p_license_key;
-      orderCompleted = true;
       return new Response(JSON.stringify({ success: true, status: 'COMPLETED' }), { status: 200 });
-    }
-    if (url.includes('/rest/v1/montage_activities')) {
-      return new Response('', { status: 201 });
     }
     throw new Error(`Unexpected URL: ${url}`);
   };
 
   try {
-    const webhookBody = JSON.stringify({
-      event: 'payment.captured',
-      payload: {
-        payment: {
-          entity: {
-            id: 'pay_Rzp1',
-            order_id: 'order_RzpWh1',
-            amount: 9000,
-            currency: 'INR',
-            status: 'captured'
-          }
-        }
-      }
-    });
+    const order = {
+      id: 'MC_ORD_RETRY1',
+      product_id: 'sup-100001-alpha',
+      product_name: 'Alpha Regedit iOS',
+      plan_slot: 'WRONG_REASSIGNED_SLOT',
+      duration_id: 65,
+      supplier_cost_usd: 0.3,
+      status: 'PENDING',
+      license_key: 'PENDING_REVIEW'
+    };
 
-    assert.equal(verifyRazorpayWebhookSignature(webhookBody, '0'.repeat(64), 'whsec_test_montage_123'), false);
-
-    const badSigRes = await routerPost(
-      new Request('https://montage.test/api/router?route=payments/razorpay-webhook', {
-        method: 'POST',
-        headers: { 'x-razorpay-signature': '0'.repeat(64) },
-        body: webhookBody
-      })
-    );
-    assert.equal(badSigRes.status, 401);
-
-    const validSig = crypto.createHmac('sha256', 'whsec_test_montage_123').update(webhookBody).digest('hex');
-    assert.equal(verifyRazorpayWebhookSignature(webhookBody, validSig, 'whsec_test_montage_123'), true);
-
-    const recRes1 = await routerPost(
-      new Request('https://montage.test/api/router?route=payments/razorpay-webhook', {
-        method: 'POST',
-        headers: { 'x-razorpay-signature': validSig, 'x-razorpay-event-id': 'evt_rzp_1' },
-        body: webhookBody
-      })
-    );
-    assert.equal(recRes1.status, 200);
-    const recBody1 = await recRes1.json();
-    assert.equal(recBody1.fulfilled, false);
+    const first = await fulfillBuyerOrderOnce(order, 'mc_owner');
+    assert.equal(first.fulfilled, false);
     assert.equal(supplierMintCount, 1);
 
-    // Retry same delivery after failed DB commit: fulfills via cached key WITHOUT minting a second key
-    const recRes2 = await routerPost(
-      new Request('https://montage.test/api/router?route=payments/razorpay-webhook', {
-        method: 'POST',
-        headers: { 'x-razorpay-signature': validSig, 'x-razorpay-event-id': 'evt_rzp_1' },
-        body: webhookBody
-      })
-    );
-    assert.equal(recRes2.status, 200);
-    const recBody2 = await recRes2.json();
-    assert.equal(recBody2.fulfilled, true);
-    assert.equal(reviewCalledWithKey, 'RZP-FULFILLED-KEY-88');
+    const second = await fulfillBuyerOrderOnce(order, 'mc_owner');
+    assert.equal(second.fulfilled, true);
+    assert.equal(second.licenseKey, 'FULFILLED-KEY-88');
+    assert.equal(reviewCalledWithKey, 'FULFILLED-KEY-88');
     assert.equal(supplierMintCount, 1);
-
-    const dupRes = await routerPost(
-      new Request('https://montage.test/api/router?route=payments/razorpay-webhook', {
-        method: 'POST',
-        headers: { 'x-razorpay-signature': validSig, 'x-razorpay-event-id': 'evt_rzp_1' },
-        body: webhookBody
-      })
-    );
-    assert.equal(dupRes.status, 200);
-    const dupBody = await dupRes.json();
-    assert.equal(dupBody.deduplicated, true);
   } finally {
     globalThis.fetch = prevFetch;
     restoreEnv('SUPABASE_URL', prevUrl);
     restoreEnv('SUPABASE_SECRET_KEY', prevKey);
-    restoreEnv('RAZORPAY_ENABLED', prevRzpEn);
-    restoreEnv('RAZORPAY_KEY_ID', prevRzpId);
-    restoreEnv('RAZORPAY_KEY_SECRET', prevRzpSec);
-    restoreEnv('RAZORPAY_WEBHOOK_SECRET', prevRzpWh);
     restoreEnv('SUPPLIER_API_URL', prevSupUrl);
     restoreEnv('SUPPLIER_API_TOKEN', prevSupTok);
   }
@@ -1109,13 +970,11 @@ test('GET /api/portal/state exposes synced supplier catalog publicly without who
     }
   }
   assert.deepEqual(body.buyerOrders, []);
-  assert.equal(body.razorpay?.enabled, true);
-  assert.ok(typeof body.razorpay?.keyId === 'string' && body.razorpay.keyId.startsWith('rzp_'));
-  assert.equal(body.razorpay?.maskedKeySecret, '');
+  assert.equal('razorpay' in body, false);
   const serialized = JSON.stringify(body);
   assert.equal(serialized.includes('sb_secret_'), false);
   assert.equal(serialized.includes('VSD_'), false);
-  assert.equal(serialized.includes('RuUJx'), false);
+  assert.equal(serialized.includes('rzp_'), false);
   assert.equal(serialized.includes('rymon_'), false);
 });
 
@@ -1154,183 +1013,13 @@ test('public anon key cannot invoke rpc_montage_create_account or read montage_a
   assert.ok(accRes.status >= 400 || (Array.isArray(accBody) && accBody.length === 0));
 });
 
-test('Razorpay checkout signature verification blocks tampering, cross-table replay, and upstream 500s', async () => {
-  const prevFetch = globalThis.fetch;
-  const prevUrl = process.env.SUPABASE_URL;
-  const prevKey = process.env.SUPABASE_SECRET_KEY;
-  const prevRzpEn = process.env.RAZORPAY_ENABLED;
-  const prevRzpId = process.env.RAZORPAY_KEY_ID;
-  const prevRzpSec = process.env.RAZORPAY_KEY_SECRET;
-
-  process.env.SUPABASE_URL = 'https://mock-sb.supabase.co';
-  process.env.SUPABASE_SECRET_KEY = 'mock-secret-key-value';
-  process.env.RAZORPAY_ENABLED = 'true';
-  process.env.RAZORPAY_KEY_ID = 'rzp_test_MockKey123';
-  process.env.RAZORPAY_KEY_SECRET = 'sec_test_MockSecret123';
-
-  let simulateRzpApiError = false;
-  globalThis.fetch = async (url) => {
-    const u = String(url);
-    if (u.includes('/rest/v1/montage_sessions')) {
-      return new Response(
-        JSON.stringify([{ account_id: 'buyer-1', expires_at: new Date(Date.now() + 3600000).toISOString() }]),
-        { status: 200 }
-      );
-    }
-    if (u.includes('/rest/v1/montage_accounts')) {
-      return new Response(
-        JSON.stringify([
-          {
-            id: 'buyer-1',
-            username: 'buyer_one',
-            email: 'buyer@example.com',
-            role: 'buyer',
-            balance_usd: 0,
-            uplink: 'system',
-            permissions: {},
-            status: 'ACTIVE'
-          }
-        ]),
-        { status: 200 }
-      );
-    }
-    if (u.includes('montage_products')) {
-      return new Response(
-        JSON.stringify([
-          {
-            id: 'prod-1',
-            name: 'Alpha Regedit iOS',
-            platform: 'iOS',
-            version: '1.0',
-            download_url: '',
-            status: 'ACTIVE',
-            variants: [{ id: 'd-1', slot: '1 Day', days: 1, priceUsd: 2, supplierPriceUsd: 0.5, durationId: 5, stock: 10 }]
-          }
-        ]),
-        { status: 200 }
-      );
-    }
-    if (u.includes('montage_config')) {
-      return new Response(JSON.stringify([{ key: 'system_settings', value: { usdtToInrRate: 90 } }]), { status: 200 });
-    }
-    if (u.includes('/rest/v1/montage_idempotency')) {
-      return new Response(
-        JSON.stringify([
-          {
-            idem_key: 'rzp_order:order_Replay1',
-            response_json: {
-              kind: 'buyer_order',
-              internalId: 'MC_ORD_REPLAY1',
-              amountPaise: 18000,
-              username: 'buyer_one'
-            }
-          }
-        ]),
-        { status: 200 }
-      );
-    }
-    if (u === 'https://api.razorpay.com/v1/orders' && simulateRzpApiError) {
-      return new Response(JSON.stringify({ error: { description: 'Gateway error' } }), { status: 500 });
-    }
-    if (u === 'https://api.razorpay.com/v1/payments/pay_Claimed99') {
-      return new Response(
-        JSON.stringify({ id: 'pay_Claimed99', order_id: 'order_Replay1', amount: 18000, currency: 'INR', status: 'captured' }),
-        { status: 200 }
-      );
-    }
-    if (u.includes('montage_buyer_orders')) {
-      return new Response(JSON.stringify([]), { status: 200 });
-    }
-    if (u.includes('montage_deposits')) {
-      return new Response(JSON.stringify([{ payment_id: 'MC_DEP_EXISTING' }]), { status: 200 });
-    }
-    return new Response(JSON.stringify([]), { status: 200 });
-  };
-
-  try {
-    // 1. Missing fields on verify -> 400
-    const missingRes = await routerPost(
-      new Request('https://montage.test/api/router?route=buyer/public', {
-        method: 'POST',
-        headers: { Authorization: 'Bearer buyer-session-token' },
-        body: JSON.stringify({ action: 'verify_razorpay', razorpay_order_id: 'order_Replay1' })
-      })
-    );
-    assert.equal(missingRes.status, 400);
-
-    // 2. Signature mismatch -> 400
-    const badSigRes = await routerPost(
-      new Request('https://montage.test/api/router?route=buyer/public', {
-        method: 'POST',
-        headers: { Authorization: 'Bearer buyer-session-token' },
-        body: JSON.stringify({
-          action: 'verify_razorpay',
-          razorpay_order_id: 'order_Replay1',
-          razorpay_payment_id: 'pay_Claimed99',
-          razorpay_signature: '0'.repeat(64)
-        })
-      })
-    );
-    assert.equal(badSigRes.status, 400);
-
-    // 3. Valid signature replaying a pay_Claimed99 already claimed by a deposit -> 409
-    const validSig = crypto
-      .createHmac('sha256', 'sec_test_MockSecret123')
-      .update('order_Replay1|pay_Claimed99')
-      .digest('hex');
-    const replayRes = await routerPost(
-      new Request('https://montage.test/api/router?route=buyer/public', {
-        method: 'POST',
-        headers: { Authorization: 'Bearer buyer-session-token' },
-        body: JSON.stringify({
-          action: 'verify_razorpay',
-          razorpay_order_id: 'order_Replay1',
-          razorpay_payment_id: 'pay_Claimed99',
-          razorpay_signature: validSig
-        })
-      })
-    );
-    assert.equal(replayRes.status, 409);
-
-    // 4. Razorpay API failure during order creation -> 500
-    simulateRzpApiError = true;
-    const apiErrRes = await routerPost(
-      new Request('https://montage.test/api/router?route=buyer/public', {
-        method: 'POST',
-        headers: { Authorization: 'Bearer buyer-session-token' },
-        body: JSON.stringify({
-          action: 'order',
-          productId: 'prod-1',
-          planSlot: '1 Day',
-          buyerEmail: 'buyer@example.com',
-          method: 'RAZORPAY'
-        })
-      })
-    );
-    assert.equal(apiErrRes.status, 500);
-  } finally {
-    globalThis.fetch = prevFetch;
-    restoreEnv('SUPABASE_URL', prevUrl);
-    restoreEnv('SUPABASE_SECRET_KEY', prevKey);
-    restoreEnv('RAZORPAY_ENABLED', prevRzpEn);
-    restoreEnv('RAZORPAY_KEY_ID', prevRzpId);
-    restoreEnv('RAZORPAY_KEY_SECRET', prevRzpSec);
-  }
-});
-
 test('GET /api/portal/public returns edge-cacheable public showcase payload with zero secrets', async () => {
   const prevFetch = globalThis.fetch;
   const prevUrl = process.env.SUPABASE_URL;
   const prevKey = process.env.SUPABASE_SECRET_KEY;
-  const prevRzpEn = process.env.RAZORPAY_ENABLED;
-  const prevRzpId = process.env.RAZORPAY_KEY_ID;
-  const prevRzpSec = process.env.RAZORPAY_KEY_SECRET;
 
   process.env.SUPABASE_URL = 'https://mock-sb.supabase.co';
   process.env.SUPABASE_SECRET_KEY = 'mock-secret-key-value';
-  process.env.RAZORPAY_ENABLED = 'true';
-  process.env.RAZORPAY_KEY_ID = 'rzp_test_PublicKey123';
-  process.env.RAZORPAY_KEY_SECRET = 'sec_test_HiddenSecret123';
 
   globalThis.fetch = async (url) => {
     const u = String(url);
@@ -1377,17 +1066,11 @@ test('GET /api/portal/public returns edge-cacheable public showcase payload with
     assert.equal(body.products.length, 1);
     assert.equal(body.products[0].supplierProductId, undefined);
     assert.equal(body.products[0].variants[0].supplierPriceUsd, undefined);
-    assert.equal(body.razorpay.enabled, true);
-    assert.equal(body.razorpay.keyId, 'rzp_test_PublicKey123');
-    assert.equal(body.razorpay.maskedKeySecret, '');
-    assert.equal(body.razorpay.keySecret, undefined);
+    assert.equal('razorpay' in body, false);
   } finally {
     globalThis.fetch = prevFetch;
     restoreEnv('SUPABASE_URL', prevUrl);
     restoreEnv('SUPABASE_SECRET_KEY', prevKey);
-    restoreEnv('RAZORPAY_ENABLED', prevRzpEn);
-    restoreEnv('RAZORPAY_KEY_ID', prevRzpId);
-    restoreEnv('RAZORPAY_KEY_SECRET', prevRzpSec);
   }
 });
 
@@ -1437,29 +1120,21 @@ test('Buyer permissions mapping isolates reseller-only flags and resolves 1:1 BU
   assert.equal(buyerTier5.creditUsd, 5);
 });
 
-test('Buyer Razorpay credit deposit, verify_razorpay wallet credit, WALLET instant key checkout, and permission enforcement', async () => {
+test('Buyer WALLET instant key checkout, pending-gateway 503 deposit guard, and permission enforcement', async () => {
   const prevFetch = globalThis.fetch;
   const prevUrl = process.env.SUPABASE_URL;
   const prevKey = process.env.SUPABASE_SECRET_KEY;
-  const prevRzpEn = process.env.RAZORPAY_ENABLED;
-  const prevRzpId = process.env.RAZORPAY_KEY_ID;
-  const prevRzpSec = process.env.RAZORPAY_KEY_SECRET;
   const prevSupUrl = process.env.SUPPLIER_API_URL;
   const prevSupTok = process.env.SUPPLIER_API_TOKEN;
 
   process.env.SUPABASE_URL = 'https://mock-sb.supabase.co';
   process.env.SUPABASE_SECRET_KEY = 'mock-secret-key-value';
-  process.env.RAZORPAY_ENABLED = 'true';
-  process.env.RAZORPAY_KEY_ID = 'rzp_test_BuyerKey123';
-  process.env.RAZORPAY_KEY_SECRET = 'sec_test_BuyerSecret123';
   process.env.SUPPLIER_API_URL = 'https://mock-supplier.example/api/v1';
   process.env.SUPPLIER_API_TOKEN = 'mock-sup-tok';
 
-  let buyerBalance = 5;
+  let buyerBalance = 10;
   let buyerPermissions = { ...DEFAULT_BUYER_PERMISSIONS, _configured: true };
   let buyerDiscount = 20;
-  let insertedDeposit = null;
-  let depositCompleted = false;
   let insertedOrder = null;
   let supplierCalls = 0;
   const idemStore = new Map();
@@ -1474,9 +1149,6 @@ test('Buyer Razorpay credit deposit, verify_razorpay wallet credit, WALLET insta
         JSON.stringify([{ account_id: 'buyer-wallet-1', expires_at: new Date(Date.now() + 3600000).toISOString() }]),
         { status: 200 }
       );
-    }
-    if (url.includes('/rest/v1/montage_accounts?role=eq.owner')) {
-      return new Response(JSON.stringify([{ username: 'mc_owner' }]), { status: 200 });
     }
     if (url.includes('/rest/v1/montage_accounts')) {
       return new Response(
@@ -1519,20 +1191,6 @@ test('Buyer Razorpay credit deposit, verify_razorpay wallet credit, WALLET insta
         { status: 200 }
       );
     }
-    if (url === 'https://api.razorpay.com/v1/orders' && method === 'POST') {
-      assert.equal(body.amount, 45000);
-      assert.equal(body.currency, 'INR');
-      return new Response(
-        JSON.stringify({ id: 'order_BuyerDep5', amount: 45000, currency: 'INR', status: 'created' }),
-        { status: 200 }
-      );
-    }
-    if (url === 'https://api.razorpay.com/v1/payments/pay_BuyerDep5') {
-      return new Response(
-        JSON.stringify({ id: 'pay_BuyerDep5', order_id: 'order_BuyerDep5', amount: 45000, currency: 'INR', status: 'captured' }),
-        { status: 200 }
-      );
-    }
     if (url.includes('/rest/v1/montage_idempotency?idem_key=eq.') && method === 'GET') {
       const k = decodeURIComponent(url.split('idem_key=eq.')[1].split('&')[0]);
       return new Response(JSON.stringify(idemStore.has(k) ? [idemStore.get(k)] : []), { status: 200 });
@@ -1540,37 +1198,6 @@ test('Buyer Razorpay credit deposit, verify_razorpay wallet credit, WALLET insta
     if (url.includes('/rest/v1/montage_idempotency')) {
       idemStore.set(body.idem_key, { idem_key: body.idem_key, response_json: body.response_json });
       return new Response('', { status: 201 });
-    }
-    if (url.includes('/rest/v1/montage_buyer_orders?payment_ref=') || url.includes('/rest/v1/montage_deposits?utr=')) {
-      return new Response(JSON.stringify([]), { status: 200 });
-    }
-    if (url.includes('/rest/v1/montage_deposits?payment_id=eq.') && method === 'GET') {
-      return new Response(
-        JSON.stringify([
-          {
-            id: 'dep-uuid-5',
-            payment_id: insertedDeposit.payment_id,
-            username: 'wallet_buyer',
-            credit_usd: 5,
-            payable_inr: 450,
-            utr: 'order_BuyerDep5',
-            status: depositCompleted ? 'COMPLETED' : 'PENDING'
-          }
-        ]),
-        { status: 200 }
-      );
-    }
-    if (url.includes('/rest/v1/montage_deposits?id=eq.') && method === 'PATCH') {
-      return new Response(null, { status: 204 });
-    }
-    if (url.includes('/rest/v1/montage_deposits') && method === 'POST') {
-      insertedDeposit = body;
-      return new Response('', { status: 201 });
-    }
-    if (url.includes('/rest/v1/rpc/rpc_montage_review_deposit')) {
-      buyerBalance = Math.round((buyerBalance + 5) * 100) / 100;
-      depositCompleted = true;
-      return new Response(JSON.stringify({ success: true, status: 'COMPLETED', newBalanceUsd: buyerBalance }), { status: 200 });
     }
     if (url.includes('/rest/v1/rpc/rpc_montage_reserve_mint')) {
       const charged = Math.round(body.p_unit_price_usd * body.p_quantity * ((100 - buyerDiscount) / 100) * 100) / 100;
@@ -1616,85 +1243,40 @@ test('Buyer Razorpay credit deposit, verify_razorpay wallet credit, WALLET insta
       insertedOrder = body;
       return new Response('', { status: 201 });
     }
-    if (url.includes('/rest/v1/montage_activities') && method === 'POST') {
-      return new Response('', { status: 201 });
-    }
     throw new Error(`Unexpected fetch URL: ${url}`);
   };
 
   try {
-    // 1. Legacy non-Razorpay deposit methods are rejected (400)
-    const legacyMethodRes = await routerPost(
+    // 1. Removed Razorpay / external checkout methods fail clearly (400 / 503)
+    const rzpOrderBlocked = await routerPost(
+      new Request('https://montage.test/api/router?route=buyer/public', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer buyer-tok' },
+        body: JSON.stringify({
+          action: 'order',
+          productId: 'sup-200001-beta',
+          planSlot: '1 Day',
+          buyerEmail: 'walletbuyer@example.com',
+          method: 'RAZORPAY'
+        })
+      })
+    );
+    assert.equal(rzpOrderBlocked.status, 400);
+
+    const depPendingGateway = await routerPost(
       new Request('https://montage.test/api/router?route=buyer/public', {
         method: 'POST',
         headers: { Authorization: 'Bearer buyer-tok' },
         body: JSON.stringify({
           action: 'deposit',
           tier: { id: 'buyer-tier-5', payUsd: 5, creditUsd: 5 },
-          method: 'UPI'
+          method: 'NEW_GATEWAY'
         })
       })
     );
-    assert.equal(legacyMethodRes.status, 400);
+    assert.equal(depPendingGateway.status, 503);
 
-    // 2. Buyer credit deposit rejects reseller bonus tier
-    const badTierRes = await routerPost(
-      new Request('https://montage.test/api/router?route=buyer/public', {
-        method: 'POST',
-        headers: { Authorization: 'Bearer buyer-tok' },
-        body: JSON.stringify({
-          action: 'deposit',
-          tier: { id: 'tier-1', payUsd: 1, creditUsd: 3 },
-          method: 'RAZORPAY'
-        })
-      })
-    );
-    assert.equal(badTierRes.status, 400);
-
-    // 3. Buyer credit deposit via Razorpay creates 1:1 PENDING order & returns checkout session ($5 -> ₹450 = 45000 paise)
-    const goodDepRes = await routerPost(
-      new Request('https://montage.test/api/router?route=buyer/public', {
-        method: 'POST',
-        headers: { Authorization: 'Bearer buyer-tok' },
-        body: JSON.stringify({
-          action: 'deposit',
-          tier: { id: 'buyer-tier-5', payUsd: 5, creditUsd: 99 },
-          method: 'RAZORPAY'
-        })
-      })
-    );
-    assert.equal(goodDepRes.status, 200);
-    const depBody = await goodDepRes.json();
-    assert.equal(depBody.razorpay.keyId, 'rzp_test_BuyerKey123');
-    assert.equal(depBody.razorpay.orderId, 'order_BuyerDep5');
-    assert.equal(depBody.razorpay.amountPaise, 45000);
-    assert.equal(insertedDeposit.pay_usd, 5);
-    assert.equal(insertedDeposit.credit_usd, 5);
-    assert.equal(insertedDeposit.status, 'PENDING');
-
-    // 4. Verify Razorpay signature credits buyer wallet ($5 + $5 = $10)
-    const depSig = crypto
-      .createHmac('sha256', 'sec_test_BuyerSecret123')
-      .update('order_BuyerDep5|pay_BuyerDep5')
-      .digest('hex');
-    const verDepRes = await routerPost(
-      new Request('https://montage.test/api/router?route=buyer/public', {
-        method: 'POST',
-        headers: { Authorization: 'Bearer buyer-tok' },
-        body: JSON.stringify({
-          action: 'verify_razorpay',
-          razorpay_order_id: 'order_BuyerDep5',
-          razorpay_payment_id: 'pay_BuyerDep5',
-          razorpay_signature: depSig
-        })
-      })
-    );
-    assert.equal(verDepRes.status, 200);
-    const verDepBody = await verDepRes.json();
-    assert.equal(verDepBody.fulfilled, true);
-    assert.equal(verDepBody.balanceUsd, 10);
-
-    // 5. WALLET checkout mints key immediately using newly credited balance ($10 - $4 = $6)
+    // 2. WALLET checkout mints key immediately using buyer wallet balance ($10 - $4 = $6)
     const walletOrderRes = await routerPost(
       new Request('https://montage.test/api/router?route=buyer/public', {
         method: 'POST',
@@ -1717,7 +1299,7 @@ test('Buyer Razorpay credit deposit, verify_razorpay wallet credit, WALLET insta
     assert.equal(insertedOrder.status, 'COMPLETED');
     assert.equal(insertedOrder.license_key, 'BUYER-WALLET-KEY-101');
 
-    // 6. Revoking buyer permissions blocks deposit & WALLET checkout with 403
+    // 3. Revoking buyer permissions blocks deposit & WALLET checkout with 403
     buyerPermissions = { ...DEFAULT_BUYER_PERMISSIONS, _configured: true, addBalance: false, deposits: false, generateKeys: false };
     const blockedDepRes = await routerPost(
       new Request('https://montage.test/api/router?route=buyer/public', {
@@ -1725,8 +1307,7 @@ test('Buyer Razorpay credit deposit, verify_razorpay wallet credit, WALLET insta
         headers: { Authorization: 'Bearer buyer-tok' },
         body: JSON.stringify({
           action: 'deposit',
-          tier: { id: 'buyer-tier-1', payUsd: 1, creditUsd: 1 },
-          method: 'RAZORPAY'
+          tier: { id: 'buyer-tier-1', payUsd: 1, creditUsd: 1 }
         })
       })
     );
@@ -1750,35 +1331,25 @@ test('Buyer Razorpay credit deposit, verify_razorpay wallet credit, WALLET insta
     globalThis.fetch = prevFetch;
     restoreEnv('SUPABASE_URL', prevUrl);
     restoreEnv('SUPABASE_SECRET_KEY', prevKey);
-    restoreEnv('RAZORPAY_ENABLED', prevRzpEn);
-    restoreEnv('RAZORPAY_KEY_ID', prevRzpId);
-    restoreEnv('RAZORPAY_KEY_SECRET', prevRzpSec);
     restoreEnv('SUPPLIER_API_URL', prevSupUrl);
     restoreEnv('SUPPLIER_API_TOKEN', prevSupTok);
   }
 });
 
-test('Admin review_deposit/review_order block unpaid Razorpay bypass, loadSystemConfig strips legacy UPI fields, and cancel_razorpay removes abandoned drafts', async () => {
+test('Owner review_deposit/review_order handle legacy Razorpay drafts cleanly, loadSystemConfig strips legacy UPI fields, and POST /api/deposits returns 503 pending gateway', async () => {
   const prevFetch = globalThis.fetch;
   const prevUrl = process.env.SUPABASE_URL;
   const prevKey = process.env.SUPABASE_SECRET_KEY;
-  const prevRzpEn = process.env.RAZORPAY_ENABLED;
-  const prevRzpId = process.env.RAZORPAY_KEY_ID;
-  const prevRzpSec = process.env.RAZORPAY_KEY_SECRET;
 
   process.env.SUPABASE_URL = 'https://mock-sb.supabase.co';
   process.env.SUPABASE_SECRET_KEY = 'mock-secret-key-value';
-  process.env.RAZORPAY_ENABLED = 'true';
-  process.env.RAZORPAY_KEY_ID = 'rzp_test_GuardKey123';
-  process.env.RAZORPAY_KEY_SECRET = 'sec_test_GuardSecret123';
 
-  let deletedDeposit = false;
-  let deletedOrder = false;
-  let depositPaid = false;
+  let rejectedDeposit = false;
+  let rejectedOrder = false;
 
   globalThis.fetch = async (url, init = {}) => {
     const u = String(url);
-    const method = (init.method || 'GET').toUpperCase();
+    const body = init.body ? JSON.parse(String(init.body)) : null;
 
     if (u.includes('/rest/v1/montage_sessions')) {
       return new Response(
@@ -1817,31 +1388,7 @@ test('Admin review_deposit/review_order block unpaid Razorpay bypass, loadSystem
     if (u.includes('/rest/v1/montage_products')) {
       return new Response(JSON.stringify([]), { status: 200 });
     }
-    if (u.includes('/rest/v1/montage_idempotency?idem_key=eq.')) {
-      const key = decodeURIComponent(u.split('idem_key=eq.')[1].split('&')[0]);
-      if (method === 'DELETE') return new Response(null, { status: 204 });
-      if (key === 'rzp_order:order_UnpaidDep') {
-        return new Response(
-          JSON.stringify([{ idem_key: key, response_json: { kind: 'deposit', internalId: 'MC_DEP_UNPAID', amountPaise: 9000, username: 'root_owner' } }]),
-          { status: 200 }
-        );
-      }
-      if (key === 'rzp_order:order_UnpaidOrd') {
-        return new Response(
-          JSON.stringify([{ idem_key: key, response_json: { kind: 'buyer_order', internalId: 'MC_ORD_UNPAID', amountPaise: 18000, username: 'buyer_u' } }]),
-          { status: 200 }
-        );
-      }
-      return new Response(JSON.stringify([]), { status: 200 });
-    }
-    if (u.includes('/rest/v1/montage_buyer_orders?payment_ref=') || u.includes('/rest/v1/montage_deposits?utr=')) {
-      return new Response(JSON.stringify([]), { status: 200 });
-    }
     if (u.includes('/rest/v1/montage_deposits')) {
-      if (method === 'DELETE') {
-        deletedDeposit = true;
-        return new Response(null, { status: 204 });
-      }
       return new Response(
         JSON.stringify([{
           id: 'dep-uuid-unpaid',
@@ -1857,10 +1404,6 @@ test('Admin review_deposit/review_order block unpaid Razorpay bypass, loadSystem
       );
     }
     if (u.includes('/rest/v1/montage_buyer_orders')) {
-      if (method === 'DELETE') {
-        deletedOrder = true;
-        return new Response(null, { status: 204 });
-      }
       return new Response(
         JSON.stringify([{
           id: 'MC_ORD_UNPAID',
@@ -1878,30 +1421,15 @@ test('Admin review_deposit/review_order block unpaid Razorpay bypass, loadSystem
         { status: 200 }
       );
     }
-    if (u.includes('/rest/v1/montage_accounts?role=eq.owner')) {
-      return new Response(JSON.stringify([{ username: 'root_owner' }]), { status: 200 });
-    }
-    if (u.includes('/rest/v1/montage_accounts?username=eq.')) {
-      return new Response(JSON.stringify([{ balance_usd: 1 }]), { status: 200 });
-    }
     if (u.includes('/rest/v1/rpc/rpc_montage_review_deposit')) {
-      return new Response(JSON.stringify({ success: true, status: 'COMPLETED', newBalanceUsd: 1 }), { status: 200 });
+      assert.equal(body.p_decision, 'REJECTED');
+      rejectedDeposit = true;
+      return new Response(JSON.stringify({ success: true, status: 'REJECTED' }), { status: 200 });
     }
-    if (u.includes('/orders/order_UnpaidDep/payments')) {
-      return new Response(
-        JSON.stringify({
-          items: depositPaid
-            ? [{ id: 'pay_NowCaptured', order_id: 'order_UnpaidDep', amount: 9000, currency: 'INR', status: 'captured' }]
-            : []
-        }),
-        { status: 200 }
-      );
-    }
-    if (u.includes('/orders/order_UnpaidOrd/payments')) {
-      return new Response(JSON.stringify({ items: [] }), { status: 200 });
-    }
-    if (u === 'https://api.razorpay.com/v1/orders' && method === 'POST') {
-      return new Response(JSON.stringify({ error: { description: 'Authentication failed' } }), { status: 401 });
+    if (u.includes('/rest/v1/rpc/rpc_montage_review_buyer_order')) {
+      assert.equal(body.p_decision, 'REJECTED');
+      rejectedOrder = true;
+      return new Response(JSON.stringify({ success: true, status: 'REJECTED' }), { status: 200 });
     }
     return new Response(JSON.stringify([]), { status: 200 });
   };
@@ -1914,70 +1442,61 @@ test('Admin review_deposit/review_order block unpaid Razorpay bypass, loadSystem
     assert.equal('upiId' in pubJson.system, false);
     assert.equal('trc20Address' in pubJson.system, false);
 
-    // 2. Admin review_deposit (COMPLETED) blocks unpaid Razorpay deposit -> 409
-    const depBypassRes = await routerPost(
+    // 2. Owner review_deposit/review_order refuse COMPLETED on legacy Razorpay drafts (410)
+    const depLegacyBlock = await routerPost(
       new Request('https://montage.test/api/router?route=admin/action', {
         method: 'POST',
         headers: { Authorization: 'Bearer owner-tok' },
         body: JSON.stringify({ type: 'review_deposit', depositId: 'dep-uuid-unpaid', decision: 'COMPLETED' })
       })
     );
-    assert.equal(depBypassRes.status, 409);
+    assert.equal(depLegacyBlock.status, 410);
 
-    // 3. Admin review_order (COMPLETED) blocks unpaid Razorpay order -> 409
-    const ordBypassRes = await routerPost(
+    const ordLegacyBlock = await routerPost(
       new Request('https://montage.test/api/router?route=admin/action', {
         method: 'POST',
         headers: { Authorization: 'Bearer owner-tok' },
         body: JSON.stringify({ type: 'review_order', orderId: 'MC_ORD_UNPAID', decision: 'COMPLETED' })
       })
     );
-    assert.equal(ordBypassRes.status, 409);
+    assert.equal(ordLegacyBlock.status, 410);
 
-    // 4. Cancelling an abandoned unpaid order removes it cleanly
-    const cancelOrdRes = await routerPost(
-      new Request('https://montage.test/api/router?route=buyer/public', {
-        method: 'POST',
-        headers: { Authorization: 'Bearer owner-tok' },
-        body: JSON.stringify({ action: 'cancel_razorpay', orderId: 'MC_ORD_UNPAID', razorpayOrderId: 'order_UnpaidOrd' })
-      })
-    );
-    assert.equal(cancelOrdRes.status, 200);
-    const cancelOrdBody = await cancelOrdRes.json();
-    assert.equal(cancelOrdBody.cancelled, true);
-    assert.equal(deletedOrder, true);
-
-    // 5. Rejecting/cancelling a captured Razorpay deposit refuses delete and fulfills instead (409 on admin reject)
-    depositPaid = true;
-    const rejectPaidRes = await routerPost(
+    // 3. Rejecting/cancelling legacy unpaid drafts succeeds via RPC
+    const depReject = await routerPost(
       new Request('https://montage.test/api/router?route=admin/action', {
         method: 'POST',
         headers: { Authorization: 'Bearer owner-tok' },
         body: JSON.stringify({ type: 'review_deposit', depositId: 'dep-uuid-unpaid', decision: 'REJECTED' })
       })
     );
-    assert.equal(rejectPaidRes.status, 409);
-    assert.equal(deletedDeposit, false);
+    assert.equal(depReject.status, 200);
+    assert.equal(rejectedDeposit, true);
 
-    // 6. POST /api/deposits awaits submitDepositRequest and surfaces Razorpay 401 JSON cleanly
-    const depAuthErrRes = await routerPost(
+    const ordReject = await routerPost(
+      new Request('https://montage.test/api/router?route=admin/action', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer owner-tok' },
+        body: JSON.stringify({ type: 'review_order', orderId: 'MC_ORD_UNPAID', decision: 'REJECTED' })
+      })
+    );
+    assert.equal(ordReject.status, 200);
+    assert.equal(rejectedOrder, true);
+
+    // 4. POST /api/deposits returns structured 503 while external gateway is disconnected
+    const depGwRes = await routerPost(
       new Request('https://montage.test/api/router?route=deposits', {
         method: 'POST',
         headers: { Authorization: 'Bearer owner-tok' },
-        body: JSON.stringify({ action: 'create', tier: { id: 'tier-1', payUsd: 1, creditUsd: 1 }, method: 'RAZORPAY' })
+        body: JSON.stringify({ tier: { id: 'tier-1', payUsd: 1, creditUsd: 1 } })
       })
     );
-    assert.equal(depAuthErrRes.status, 500);
-    const depAuthBody = await depAuthErrRes.json();
-    assert.equal(depAuthBody.success, false);
-    assert.match(depAuthBody.error, /Razorpay API authentication failed/i);
+    assert.equal(depGwRes.status, 503);
+    const depGwBody = await depGwRes.json();
+    assert.equal(depGwBody.success, false);
   } finally {
     globalThis.fetch = prevFetch;
     restoreEnv('SUPABASE_URL', prevUrl);
     restoreEnv('SUPABASE_SECRET_KEY', prevKey);
-    restoreEnv('RAZORPAY_ENABLED', prevRzpEn);
-    restoreEnv('RAZORPAY_KEY_ID', prevRzpId);
-    restoreEnv('RAZORPAY_KEY_SECRET', prevRzpSec);
   }
 });
 
