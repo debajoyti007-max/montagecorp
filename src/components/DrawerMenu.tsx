@@ -3,7 +3,6 @@ import { useEscapeKey } from '../utils/motion.ts';
 import type { AccountPermissions, NavPage, PortalRole } from '../types/portal.ts';
 import {
   BoltIcon,
-  BotIcon,
   CloseIcon,
   CodeIcon,
   GridIcon,
@@ -52,45 +51,46 @@ export const DrawerMenu: React.FC<DrawerMenuProps> = ({
   const isOwner = isAuthenticated && actualRole === 'owner';
   const perms = permissions;
 
-  const sellerItems: { id: NavPage; label: string; icon: React.ReactNode; show: boolean }[] = [
+  type MenuItem = { id: NavPage; label: string; icon: React.ReactNode; show: boolean; section?: string };
+
+  const sellerItems: MenuItem[] = [
     { id: 'dashboard', label: 'Dashboard', icon: <GridIcon />, show: true },
-    { id: 'key-generator', label: 'Issue Licenses', icon: <BoltIcon />, show: isOwner || (perms?.generateKeys ?? true) },
-    { id: 'key-history', label: 'License History', icon: <HistoryIcon />, show: isOwner || (perms?.keyHistory ?? true) },
-    { id: 'transactions', label: 'Activity Ledger', icon: <TransferIcon />, show: isOwner || (perms?.transactions ?? true) },
-    { id: 'add-balance', label: 'Wallet & Credits', icon: <PlusIcon />, show: isOwner || (perms?.addBalance ?? true) },
-    { id: 'api-access', label: 'Developer API', icon: <CodeIcon />, show: isOwner || (perms?.apiAccess ?? true) },
-    { id: 'shop-bot', label: 'Telegram Alerts', icon: <BotIcon />, show: isOwner || (perms?.telegramBot ?? false) },
-    { id: 'sub-sellers', label: 'Partner Network', icon: <UsersIcon />, show: isOwner || (perms?.subResellers ?? false) }
+    { id: 'key-generator', label: 'Generate Key', icon: <BoltIcon />, show: isOwner || (perms?.generateKeys ?? true) },
+    { id: 'key-history', label: 'My Keys', icon: <HistoryIcon />, show: isOwner || (perms?.keyHistory ?? true) },
+    { id: 'transactions', label: 'Transactions', icon: <TransferIcon />, show: isOwner || (perms?.transactions ?? true) },
+    { id: 'add-balance', label: 'Wallet', icon: <PlusIcon />, show: isOwner || (perms?.addBalance ?? true) },
+    { id: 'sub-sellers', label: 'Sub-Sellers', icon: <UsersIcon />, show: isOwner || (perms?.subResellers ?? false), section: 'Partner Tools' }
   ];
 
-  const ownerItems: { id: NavPage; label: string; icon: React.ReactNode; show: boolean }[] = [
-    { id: 'admin-overview', label: 'Overview', icon: <GridIcon />, show: true },
-    { id: 'admin-accounts', label: 'Accounts & Wallets', icon: <UsersIcon />, show: true },
-    { id: 'admin-catalog', label: 'Catalog & Pricing', icon: <KeyIcon />, show: true },
-    { id: 'admin-deposits', label: 'Orders & Payments', icon: <PlusIcon />, show: true },
-    { id: 'admin-keys', label: 'Issued Licenses', icon: <HistoryIcon />, show: true },
-    { id: 'admin-settings', label: 'Integrations & Rates', icon: <CodeIcon />, show: true }
+  const ownerItems: MenuItem[] = [
+    { id: 'admin-overview', label: 'Dashboard', icon: <GridIcon />, show: true },
+    { id: 'key-generator', label: 'Generate Key', icon: <BoltIcon />, show: true },
+    { id: 'admin-accounts', label: 'Users & Wallets', icon: <UsersIcon />, show: true, section: 'Manage' },
+    { id: 'admin-catalog', label: 'Products & Prices', icon: <KeyIcon />, show: true, section: 'Manage' },
+    { id: 'admin-deposits', label: 'Orders & Deposits', icon: <PlusIcon />, show: true, section: 'Manage' },
+    { id: 'admin-keys', label: 'All Licenses', icon: <HistoryIcon />, show: true, section: 'Manage' },
+    { id: 'admin-settings', label: 'Settings & Supplier', icon: <CodeIcon />, show: true, section: 'Manage' }
   ];
 
-  const buyerItems: { id: NavPage; label: string; icon: React.ReactNode; show: boolean }[] = [
+  const buyerItems: MenuItem[] = [
     { id: 'buyer-store', label: 'Storefront', icon: <BoltIcon />, show: true },
     {
       id: 'buyer-wallet',
-      label: 'Wallet & Credits',
+      label: 'Wallet',
       icon: <PlusIcon />,
       show: isAuthenticated && (isOwner || (perms?.addBalance ?? true) || (perms?.deposits ?? true))
     },
     {
       id: 'buyer-verify',
-      label: 'Verify License',
+      label: 'Check Key & Download',
       icon: <KeyIcon />,
-      show: isOwner || !isAuthenticated || (perms?.deviceReset ?? true)
+      show: true
     },
     {
       id: 'buyer-orders',
       label: isAuthenticated ? 'My Orders' : 'Track Order',
       icon: <HistoryIcon />,
-      show: isOwner || !isAuthenticated || (perms?.keyHistory ?? true)
+      show: true
     }
   ];
 
@@ -103,7 +103,7 @@ export const DrawerMenu: React.FC<DrawerMenuProps> = ({
 
   const availableViews: { id: PortalRole; label: string }[] = isOwner
     ? [
-        { id: 'owner', label: 'Owner' },
+        { id: 'owner', label: 'Admin' },
         { id: 'reseller', label: 'Reseller' },
         { id: 'buyer', label: 'Store' }
       ]
@@ -115,11 +115,6 @@ export const DrawerMenu: React.FC<DrawerMenuProps> = ({
       : [{ id: 'buyer', label: 'Store' }];
 
   const choose = (page: NavPage) => {
-    if (!isAuthenticated && page === 'buyer-orders') {
-      onClose();
-      onRequireLogin();
-      return;
-    }
     onSelectPage(page);
     onClose();
   };
@@ -167,42 +162,33 @@ export const DrawerMenu: React.FC<DrawerMenuProps> = ({
         )}
 
         <nav className="drawer-nav">
-          {activeList.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={`drawer-item ${activePage === item.id ? 'is-active' : ''}`}
-              onClick={() => choose(item.id)}
-            >
-              {item.icon}
-              <span style={{ flex: 1 }}>{item.label}</span>
-              {item.id === 'admin-deposits' && pendingDepositsCount > 0 && (
-                <span className="bonus-badge">{pendingDepositsCount}</span>
-              )}
-            </button>
-          ))}
-
-          {isOwner && roleView === 'owner' && (
-            <>
-              <div className="drawer-divider" />
-              <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--ink-dim)', padding: '2px 10px 4px' }}>
-                Reseller Workspace
-              </div>
-              {sellerItems
-                .filter((i) => i.show)
-                .map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={`drawer-item ${activePage === item.id ? 'is-active' : ''}`}
-                    onClick={() => choose(item.id)}
-                  >
-                    {item.icon}
-                    <span style={{ flex: 1 }}>{item.label}</span>
-                  </button>
-                ))}
-            </>
-          )}
+          {activeList.map((item, idx) => {
+            const prevSection = idx > 0 ? activeList[idx - 1].section : undefined;
+            const showSectionHeader = Boolean(item.section && item.section !== prevSection);
+            return (
+              <React.Fragment key={item.id}>
+                {showSectionHeader && (
+                  <>
+                    <div className="drawer-divider" />
+                    <div style={{ fontSize: 11, fontWeight: 600, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--ink-dim)', padding: '2px 10px 4px' }}>
+                      {item.section}
+                    </div>
+                  </>
+                )}
+                <button
+                  type="button"
+                  className={`drawer-item ${activePage === item.id ? 'is-active' : ''}`}
+                  onClick={() => choose(item.id)}
+                >
+                  {item.icon}
+                  <span style={{ flex: 1 }}>{item.label}</span>
+                  {item.id === 'admin-deposits' && pendingDepositsCount > 0 && (
+                    <span className="bonus-badge">{pendingDepositsCount}</span>
+                  )}
+                </button>
+              </React.Fragment>
+            );
+          })}
 
           <div className="drawer-divider" />
 

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
+  isUnlimitedStock,
   normalizePlatform,
   normalizeProductVariants,
   parseDurationDays,
@@ -9,7 +10,7 @@ import {
   type SupplierBalanceSnapshot,
   type SupplierConfigPublic
 } from './portalConfig.js';
-import { cachedFetch } from './cache.js';
+import { cachedFetch, invalidateCacheKey } from './cache.js';
 import {
   decryptApiToken,
   encryptApiToken,
@@ -148,6 +149,7 @@ export async function saveSupplierSettings(params: {
 export async function fetchSupplierCatalog(override?: {
   apiUrl?: string;
   token?: string;
+  timeoutMs?: number;
 }): Promise<SupplierCatalogItem[]> {
   const settings = await loadSupplierSettings();
   const apiUrl = sanitizeSupplierUrl(override?.apiUrl ?? settings.apiUrl);
@@ -165,7 +167,7 @@ export async function fetchSupplierCatalog(override?: {
       Accept: 'application/json',
       'User-Agent': 'montage-corporation-server/2.0'
     },
-    signal: AbortSignal.timeout(15000)
+    signal: AbortSignal.timeout(override?.timeoutMs ?? 15000)
   });
 
   const text = await res.text();
@@ -573,7 +575,175 @@ export async function fetchSupplierBalance(bypassCache = false): Promise<Supplie
   );
 }
 
-export function stripSupplierMarginsForPublic(products: ProductItem[]): ProductItem[] {
+const LIVE_STOCK_TTL_MS = 20_000;
+const AUTO_SYNC_MAX_AGE_MS = 10 * 60_000;
+const AUTO_SYNC_COOLDOWN_MS = 5 * 60_000;
+let lastAutoSyncTriggerAt = 0;
+
+function makeLiveStockCacheKey(apiUrl: string, token: string): string {
+  const digest = createHash('sha256').update(`${apiUrl}|${token}`).digest('hex').slice(0, 16);
+  return `live_supplier_stock:${digest}`;
+}
+
+export async function invalidateLiveStockCache(): Promise<void> {
+  try {
+    const settings = await loadSupplierSettings();
+    if (settings.token) {
+      invalidateCacheKey(makeLiveStockCacheKey(settings.apiUrl, settings.token));
+    }
+  } catch {
+    // Ignore cache invalidation errors when supplier config is unavailable
+  }
+}
+
+export async function overlayLiveSupplierStocks(
+  products: ProductItem[],
+  bypassCache = false
+): Promise<ProductItem[]> {
+  if (products.length === 0 || !products.some((p) => typeof p.supplierProductId === 'number')) {
+    return products;
+  }
+
+  let settings: Awaited<ReturnType<typeof loadSupplierSettings>>;
+  try {
+    settings = await loadSupplierSettings(bypassCache);
+  } catch {
+    return products;
+  }
+
+  const token = settings.token.trim();
+  if (!token) {
+    return products;
+  }
+
+  const cacheKey = makeLiveStockCacheKey(settings.apiUrl, token);
+  let liveItems: SupplierCatalogItem[] = [];
+  try {
+    liveItems = await cachedFetch<SupplierCatalogItem[]>(
+      cacheKey,
+      LIVE_STOCK_TTL_MS,
+      () => fetchSupplierCatalog({ apiUrl: settings.apiUrl, token, timeoutMs: 4000 }),
+      bypassCache
+    );
+  } catch (err) {
+    console.warn('Live supplier stock overlay failed, falling back to DB snapshot:', err instanceof Error ? err.message : err);
+    return products;
+  }
+
+  if (!Array.isArray(liveItems) || liveItems.length === 0) {
+    return products;
+  }
+
+  const byDurKey = new Map<string, SupplierCatalogItem>();
+  const bySlotKey = new Map<string, SupplierCatalogItem>();
+  const liveProdIds = new Set<number>();
+  for (const item of liveItems) {
+    liveProdIds.add(item.product_id);
+    byDurKey.set(`${item.product_id}:${item.duration_id}`, item);
+    bySlotKey.set(`${item.product_id}:${item.duration.toLowerCase()}`, item);
+  }
+
+  const knownSupIds = new Set<number>();
+  const overlaid = products.map((prod) => {
+    if (typeof prod.supplierProductId !== 'number') return prod;
+    const supId = prod.supplierProductId;
+    knownSupIds.add(supId);
+    return {
+      ...prod,
+      variants: prod.variants.map((v) => {
+        const match =
+          (typeof v.durationId === 'number' ? byDurKey.get(`${supId}:${v.durationId}`) : undefined) ??
+          bySlotKey.get(`${supId}:${v.slot.toLowerCase()}`);
+        if (!match) return v;
+        const nextStock = match.stock;
+        const nextCustom = match.is_custom === 1;
+        return {
+          ...v,
+          stock: nextStock,
+          isCustom: nextCustom,
+          inStock: nextCustom || nextStock > 0
+        };
+      })
+    };
+  });
+
+  // Trigger non-blocking background full sync when upstream introduces new products or DB sync is stale
+  const supUrl = (process.env.SUPABASE_URL || '').trim();
+  const isMockEnv = !supUrl || supUrl.includes('mock') || process.env.NODE_ENV === 'test';
+  if (!isMockEnv) {
+    let hasNewSupplierProduct = false;
+    for (const pid of liveProdIds) {
+      if (!knownSupIds.has(pid)) {
+        hasNewSupplierProduct = true;
+        break;
+      }
+    }
+    const lastSyncMs = settings.publicConfig.lastSyncedAt ? Date.parse(settings.publicConfig.lastSyncedAt) : 0;
+    const isSyncStale = !Number.isFinite(lastSyncMs) || Date.now() - lastSyncMs > AUTO_SYNC_MAX_AGE_MS;
+    if ((hasNewSupplierProduct || isSyncStale) && Date.now() - lastAutoSyncTriggerAt > AUTO_SYNC_COOLDOWN_MS) {
+      lastAutoSyncTriggerAt = Date.now();
+      void syncSupplierCatalogToDb().catch((syncErr) => {
+        console.warn('Background supplier catalog sync failed:', syncErr instanceof Error ? syncErr.message : syncErr);
+      });
+    }
+  }
+
+  return overlaid;
+}
+
+export async function applyLivePostMintStockUpdate(
+  productId: string,
+  durationId: number | undefined,
+  planSlot: string,
+  qty: number
+): Promise<void> {
+  await invalidateLiveStockCache();
+  invalidateProductsCache();
+
+  const supUrl = (process.env.SUPABASE_URL || '').trim();
+  if (!supUrl || supUrl.includes('mock') || process.env.NODE_ENV === 'test') {
+    return;
+  }
+
+  try {
+    const rows = await sbFetch<{ id: string; variants: unknown }[]>(
+      `/rest/v1/montage_products?id=eq.${encodeURIComponent(productId)}&select=id,variants&limit=1`
+    );
+    const row = Array.isArray(rows) ? rows[0] : null;
+    if (!row) return;
+    const variants = normalizeProductVariants(row.variants);
+    let updated = false;
+    const nextVariants = variants.map((v) => {
+      const matched =
+        (typeof durationId === 'number' && v.durationId === durationId) ||
+        v.slot.toLowerCase() === planSlot.toLowerCase();
+      if (!matched || v.isCustom || typeof v.stock !== 'number' || isUnlimitedStock(v.stock)) {
+        return v;
+      }
+      updated = true;
+      return {
+        ...v,
+        stock: Math.max(0, v.stock - Math.max(1, qty))
+      };
+    });
+
+    if (updated) {
+      await sbFetch(`/rest/v1/montage_products?id=eq.${encodeURIComponent(productId)}`, {
+        method: 'PATCH',
+        headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify({
+          variants: nextVariants,
+          updated_at: new Date().toISOString()
+        })
+      });
+      invalidateProductsCache();
+    }
+  } catch (err) {
+    console.warn('Post-mint DB stock update skipped:', err instanceof Error ? err.message : err);
+  }
+}
+
+export function stripSupplierMarginsForReseller(products: ProductItem[]): ProductItem[] {
   return products.map((p) => ({
     ...p,
     supplierProductId: undefined,
@@ -585,6 +755,24 @@ export function stripSupplierMarginsForPublic(products: ProductItem[]): ProductI
       days: v.days,
       priceUsd: v.priceUsd,
       stock: v.stock,
+      inStock: Boolean(v.isCustom || v.stock === undefined || v.stock > 0),
+      isCustom: v.isCustom
+    }))
+  }));
+}
+
+export function stripSupplierMarginsForPublic(products: ProductItem[]): ProductItem[] {
+  return products.map((p) => ({
+    ...p,
+    supplierProductId: undefined,
+    source: undefined,
+    variants: p.variants.map((v) => ({
+      id: v.id,
+      slot: v.slot,
+      label: v.label,
+      days: v.days,
+      priceUsd: v.priceUsd,
+      inStock: Boolean(v.isCustom || v.stock === undefined || v.stock > 0),
       isCustom: v.isCustom
     }))
   }));

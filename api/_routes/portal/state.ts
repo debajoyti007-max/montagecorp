@@ -9,9 +9,14 @@ import {
   type AccountPermissions
 } from '../../_lib/portalConfig.js';
 import { enforceRateLimit } from '../../_lib/rateLimit.js';
-import { fetchSupplierBalance, loadSupplierSettings, stripSupplierMarginsForPublic } from '../../_lib/supplier.js';
+import { getPaymentGatewayStatus } from '../../_lib/paymentGateway.js';
 import {
-  decryptApiToken,
+  fetchSupplierBalance,
+  loadSupplierSettings,
+  stripSupplierMarginsForPublic,
+  stripSupplierMarginsForReseller
+} from '../../_lib/supplier.js';
+import {
   getOriginFromRequest,
   jsonResponse,
   loadShopBotForUser,
@@ -216,6 +221,7 @@ export async function GET(request: Request): Promise<Response> {
         buyerOrders: myOrders,
         shopBot: { ...DEFAULT_SHOP_BOT },
         system: hydratedSystem,
+        paymentGateway: getPaymentGatewayStatus(),
         depositTiers: BUYER_DEPOSIT_TIERS
       });
     }
@@ -223,7 +229,7 @@ export async function GET(request: Request): Promise<Response> {
     const isOwner = actor.role === 'owner';
     const encActor = encodeURIComponent(actor.username);
 
-    const [allAccounts, allLicenses, allActivities, allDeposits, allOrders, shopBot, ownKeyRow, supplierSettings, supplierBalance] =
+    const [allAccounts, allLicenses, allActivities, allDeposits, allOrders, shopBot, supplierSettings, supplierBalance] =
       await Promise.all([
         isOwner
           ? sbFetch<DbAccountRow[]>(
@@ -269,11 +275,6 @@ export async function GET(request: Request): Promise<Response> {
         isOwner || actor.permissions.telegramBot
           ? loadShopBotForUser(actor.username)
           : Promise.resolve({ ...DEFAULT_SHOP_BOT }),
-        isOwner || actor.permissions.apiAccess
-          ? sbFetch<{ api_key_enc?: string }[]>(
-              `/rest/v1/montage_accounts?id=eq.${encodeURIComponent(actor.id)}&select=api_key_enc&limit=1`
-            )
-          : Promise.resolve([]),
         isOwner ? loadSupplierSettings(fresh) : Promise.resolve(null),
         isOwner
           ? (() => {
@@ -420,12 +421,12 @@ export async function GET(request: Request): Promise<Response> {
       createdAt: o.created_at
     }));
 
-    const encryptedKey = Array.isArray(ownKeyRow) ? ownKeyRow[0]?.api_key_enc || '' : '';
-    const apiKey = encryptedKey ? decryptApiToken(encryptedKey) : '';
+    // Never expose user API keys into browser state (API menu removed to protect account credits)
+    const apiKey = '';
 
     const visibleProducts = isOwner
       ? products
-      : stripSupplierMarginsForPublic(
+      : stripSupplierMarginsForReseller(
           products.filter(
             (p) =>
               p.status !== 'INACTIVE' &&
@@ -471,6 +472,7 @@ export async function GET(request: Request): Promise<Response> {
       buyerOrders,
       shopBot,
       system: hydratedSystem,
+      paymentGateway: getPaymentGatewayStatus(),
       ...(supplierPublic ? { supplier: supplierPublic } : {}),
       ...(supplierBalance ? { supplierBalance } : {}),
       ...(financeSummary ? { financeSummary } : {}),

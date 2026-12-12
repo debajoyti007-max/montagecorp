@@ -4,7 +4,7 @@ import { useEscapeKey } from '../utils/motion.ts';
 import type {
   BuyerOrderRecord,
   DepositRecord,
-  DepositTier,
+  PaymentGatewayStatus,
   PendingPurchaseIntent,
   ProductItem,
   SystemConfig
@@ -34,6 +34,7 @@ export const BuyerStoreView: React.FC<{
   }) => Promise<{ order: BuyerOrderRecord; remainingBalanceUsd?: number } | null>;
   onNavigateOrders?: () => void;
   onNavigateWallet?: () => void;
+  onOpenAuth?: () => void;
   onNotify: (kind: 'success' | 'error' | 'info', msg: string) => void;
 }> = ({
   products,
@@ -51,6 +52,7 @@ export const BuyerStoreView: React.FC<{
   onPlaceOrder,
   onNavigateOrders,
   onNavigateWallet,
+  onOpenAuth,
   onNotify
 }) => {
   const active = useMemo(() => products.filter((p) => p.status === 'ACTIVE'), [products]);
@@ -162,19 +164,77 @@ export const BuyerStoreView: React.FC<{
 
   return (
     <div>
-      <div className="page-split-head">
-        <div>
-          <span className="serif-kicker">01 / Storefront</span>
-          <h1 className="page-split-title">
-            <BoltIcon size={19} />
-            <span>Catalog</span>
-          </h1>
-          <p className="page-subtitle">Instant digital licenses delivered upon confirmation</p>
+      <div className="cyber-frame store-hero">
+        <div className="store-hero-main">
+          <div>
+            <span className="serif-kicker">Official License Store · Instant Delivery</span>
+            <h1 className="page-split-title" style={{ marginTop: 6 }}>
+              <BoltIcon size={20} />
+              <span>Digital Licenses &amp; Gaming Keys</span>
+            </h1>
+            <p className="page-subtitle" style={{ maxWidth: 640 }}>
+              Choose a product and duration plan below. Checkout uses prepaid Wallet Credits and delivers your license key right away inside <strong>My Orders</strong>.
+            </p>
+          </div>
+
+          <div className="store-hero-actions">
+            <span className="rate-pill tabular">
+              <span className="dot" />
+              <span>1 USD = ₹{system.usdtToInrRate}</span>
+            </span>
+            {isAuthenticated ? (
+              <>
+                {onNavigateWallet && (
+                  <button type="button" className="btn-ghost" onClick={onNavigateWallet}>
+                    Wallet: ${userBalanceUsd.toFixed(2)}
+                  </button>
+                )}
+                {onNavigateOrders && (
+                  <button type="button" className="btn-primary" style={{ width: 'auto', height: 36, padding: '0 16px' }} onClick={onNavigateOrders}>
+                    My Orders
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                {onNavigateOrders && (
+                  <button type="button" className="btn-ghost" onClick={onNavigateOrders}>
+                    Track Order
+                  </button>
+                )}
+                {onOpenAuth && (
+                  <button type="button" className="btn-emerald" style={{ width: 'auto', height: 36, padding: '0 16px' }} onClick={onOpenAuth}>
+                    Sign In / Register
+                  </button>
+                )}
+              </>
+            )}
+          </div>
         </div>
-        <span className="rate-pill tabular">
-          <span className="dot" />
-          <span>1 USD = ₹{system.usdtToInrRate}</span>
-        </span>
+
+        <div className="how-grid">
+          <div className="how-step">
+            <span className="how-num">01</span>
+            <div>
+              <strong>Pick a Plan</strong>
+              <p>Browse live iOS, Android &amp; Desktop software with USD &amp; INR rates.</p>
+            </div>
+          </div>
+          <div className="how-step">
+            <span className="how-num">02</span>
+            <div>
+              <strong>Load Wallet Credits</strong>
+              <p>Sign in and ask the Owner to credit your balance (UPI gateway coming soon).</p>
+            </div>
+          </div>
+          <div className="how-step">
+            <span className="how-num">03</span>
+            <div>
+              <strong>Instant Key Delivery</strong>
+              <p>Complete checkout 1:1 from Wallet Credits and copy your key immediately.</p>
+            </div>
+          </div>
+        </div>
       </div>
 
       {receipt && (
@@ -262,19 +322,15 @@ export const BuyerStoreView: React.FC<{
           {filtered.map((prod) => {
             const prices = prod.variants.map((v) => v.priceUsd);
             const minPrice = prices.length > 0 ? Math.min(...prices) : 0;
-            const knownStock = prod.variants.reduce(
-              (acc, v) => acc + (!v.isCustom && typeof v.stock === 'number' && Number.isFinite(v.stock) ? Math.max(0, v.stock) : 0),
-              0
-            );
             const hasCustom = prod.variants.some((v) => v.isCustom);
-            const hasStock = prod.variants.some((v) => v.isCustom || v.stock === undefined || v.stock > 0);
+            const hasStock = prod.variants.some(
+              (v) => v.isCustom || (v.inStock !== undefined ? v.inStock : v.stock === undefined || v.stock > 0)
+            );
             const stockLabel = !hasStock
               ? 'Restocking'
-              : knownStock > 0
-                ? `${knownStock} in stock`
-                : hasCustom
-                  ? 'On demand'
-                  : 'Available';
+              : hasCustom
+                ? 'On demand'
+                : 'Available';
             return (
               <button
                 key={prod.id}
@@ -309,15 +365,16 @@ export const BuyerStoreView: React.FC<{
                   }}
                 >
                   <div className="tabular" style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
+                    <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>From</span>
                     <span style={{ fontSize: 16, fontWeight: 700, color: 'var(--ink)' }}>
                       ${minPrice.toFixed(2)}
                     </span>
                     <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                      ₹{(minPrice * system.usdtToInrRate).toFixed(0)}
+                      (₹{(minPrice * system.usdtToInrRate).toFixed(0)})
                     </span>
                   </div>
                   <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--accent-strong)' }}>
-                    Select plan →
+                    View plans →
                   </span>
                 </div>
               </button>
@@ -381,7 +438,9 @@ export const BuyerStoreView: React.FC<{
 
             <div className="data-list">
               {popupProduct.variants.map((v) => {
-                const inStock = v.isCustom || v.stock === undefined || v.stock > 0;
+                const inStock = Boolean(
+                  v.isCustom || (v.inStock !== undefined ? v.inStock : v.stock === undefined || v.stock > 0)
+                );
                 return (
                   <div key={v.id} className="data-row" style={{ opacity: inStock ? 1 : 0.52 }}>
                     <div>
@@ -389,11 +448,9 @@ export const BuyerStoreView: React.FC<{
                       <div style={{ fontSize: 12, color: inStock ? 'var(--ink-muted)' : 'var(--amber)', marginTop: 2 }}>
                         {v.isCustom
                           ? 'On-demand activation'
-                          : v.stock !== undefined
-                            ? v.stock > 0
-                              ? `${v.stock} available`
-                              : 'Out of stock'
-                            : 'Available'}
+                          : inStock
+                            ? 'Available'
+                            : 'Out of stock'}
                       </div>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
@@ -550,14 +607,11 @@ export const BuyerVerifyView: React.FC<{
     downloadUrl: string;
     allowSelfReset: boolean;
   } | null>;
-  onResetHwid: (key: string) => Promise<void>;
-}> = ({ onVerify, onResetHwid }) => {
+}> = ({ onVerify }) => {
   const [keyInput, setKeyInput] = useState('');
   const [busy, setBusy] = useState(false);
-  const [resetting, setResetting] = useState(false);
   const [result, setResult] = useState<Awaited<ReturnType<typeof onVerify>>>(null);
   const verifyLockRef = useRef(false);
-  const resetLockRef = useRef(false);
 
   const handleCheck = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -577,9 +631,9 @@ export const BuyerVerifyView: React.FC<{
       <div className="section-hero-title">
         <h1>
           <KeyIcon size={20} />
-          <span>Verify License</span>
+          <span>Check Key &amp; Download</span>
         </h1>
-        <p>Check license validity, expiry, and bound device slots</p>
+        <p>Check key details and open the official client download link</p>
       </div>
 
       <form className="cyber-frame" onSubmit={handleCheck}>
@@ -595,7 +649,7 @@ export const BuyerVerifyView: React.FC<{
           />
         </div>
         <button type="submit" className="btn-primary" disabled={busy}>
-          {busy ? 'Checking...' : 'Check License'}
+          {busy ? 'Checking...' : 'Check Key'}
         </button>
       </form>
 
@@ -608,38 +662,12 @@ export const BuyerVerifyView: React.FC<{
           <div className="summary-box">
             <div className="summary-row"><span className="label">Product</span><span className="val">{result.productName}</span></div>
             <div className="summary-row"><span className="label">Plan</span><span className="val">{result.plan}</span></div>
-            <div className="summary-row"><span className="label">Devices</span><span className="val tabular">{result.devicesUsed}/{result.devicesMax}</span></div>
-            <div className="summary-row"><span className="label">Expiry</span><span className="val">{result.expiresAt ? new Date(result.expiresAt).toLocaleDateString() : 'Unactivated'}</span></div>
           </div>
-          <div style={{ display: 'flex', gap: 8 }}>
-            {toSafeHttpUrl(result.downloadUrl) && (
-              <a href={toSafeHttpUrl(result.downloadUrl)} target="_blank" rel="noreferrer" className="btn-primary" style={{ textDecoration: 'none' }}>
-                Download Client
-              </a>
-            )}
-            {result.allowSelfReset && result.hwidBound && (
-              <button
-                type="button"
-                className="btn-ghost"
-                disabled={resetting}
-                style={{ height: 46, padding: '0 14px' }}
-                onClick={async () => {
-                  if (resetLockRef.current) return;
-                  resetLockRef.current = true;
-                  setResetting(true);
-                  try {
-                    await onResetHwid(result.key);
-                    setResult(await onVerify(result.key));
-                  } finally {
-                    resetLockRef.current = false;
-                    setResetting(false);
-                  }
-                }}
-              >
-                {resetting ? 'Resetting...' : 'Reset HWID'}
-              </button>
-            )}
-          </div>
+          {toSafeHttpUrl(result.downloadUrl) && (
+            <a href={toSafeHttpUrl(result.downloadUrl)} target="_blank" rel="noreferrer" className="btn-primary" style={{ textDecoration: 'none' }}>
+              Download Client
+            </a>
+          )}
         </div>
       )}
     </div>
@@ -649,9 +677,10 @@ export const BuyerVerifyView: React.FC<{
 export const BuyerOrdersView: React.FC<{
   orders: BuyerOrderRecord[];
   products: ProductItem[];
+  isAuthenticated?: boolean;
   onTrackOrder: (orderId: string, buyerEmail: string) => Promise<BuyerOrderRecord | null>;
   onNotify: (kind: 'success' | 'error' | 'info', msg: string) => void;
-}> = ({ orders, products, onTrackOrder, onNotify }) => {
+}> = ({ orders, products, isAuthenticated = true, onTrackOrder, onNotify }) => {
   const [orderId, setOrderId] = useState('');
   const [buyerEmail, setBuyerEmail] = useState('');
   const [tracked, setTracked] = useState<BuyerOrderRecord | null>(null);
@@ -678,12 +707,15 @@ export const BuyerOrdersView: React.FC<{
         <div>
           <h1 className="page-split-title">
             <HistoryIcon size={19} />
-            <span>My Orders</span>
+            <span>{isAuthenticated ? 'My Orders' : 'Track Order'}</span>
           </h1>
-          <p className="page-subtitle">View purchased licenses and verify pending payments</p>
+          <p className="page-subtitle">
+            {isAuthenticated ? 'View purchased licenses and track orders by ID' : 'Look up your order status and delivered license key'}
+          </p>
         </div>
       </div>
 
+      {isAuthenticated && (
       <div className="cyber-frame" style={{ marginBottom: 14 }}>
         <strong style={{ fontSize: 13, display: 'block', marginBottom: 10 }}>My Purchases</strong>
         {orders.length === 0 ? (
@@ -726,6 +758,7 @@ export const BuyerOrdersView: React.FC<{
           </div>
         )}
       </div>
+      )}
 
       <form className="cyber-frame" style={{ marginBottom: 14 }} onSubmit={handleTrack}>
         <strong style={{ fontSize: 13, display: 'block', marginBottom: 10 }}>Lookup Any Order ID</strong>
@@ -814,21 +847,22 @@ export const BuyerOrdersView: React.FC<{
 
 export const BuyerWalletView: React.FC<{
   balanceUsd: number;
-  tiers: DepositTier[];
+  username?: string;
   system: SystemConfig;
+  paymentGateway?: PaymentGatewayStatus;
   deposits: DepositRecord[];
   canAddCredits?: boolean;
-}> = ({ balanceUsd, tiers, system, deposits, canAddCredits = true }) => {
+}> = ({ balanceUsd, username, system, paymentGateway, deposits, canAddCredits = true }) => {
   if (!canAddCredits) {
     return (
       <div className="narrow-shell">
         <div className="cyber-frame" style={{ borderColor: 'rgba(244, 63, 94, 0.35)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, color: '#fda4af', fontWeight: 700, fontSize: 14 }}>
             <LockIcon size={16} />
-            <span>Wallet Top-Up Disabled</span>
+            <span>Wallet Access Disabled</span>
           </div>
           <p style={{ margin: '8px 0 0', fontSize: 13, color: 'var(--ink-muted)' }}>
-            Your account permission does not allow self-service credit deposits. Contact the Owner to add credits or enable top-ups.
+            Your account permission does not allow wallet top-ups. Contact the Owner to manage your balance.
           </p>
         </div>
       </div>
@@ -836,10 +870,11 @@ export const BuyerWalletView: React.FC<{
   }
   return (
     <WalletDepositSection
-      title="WALLET & CREDITS"
+      title="Wallet & Credits"
       balanceUsd={balanceUsd}
-      tiers={tiers}
+      username={username}
       system={system}
+      paymentGateway={paymentGateway}
       deposits={deposits}
     />
   );

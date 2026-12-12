@@ -1,5 +1,5 @@
 import { roundMoney } from './portalConfig.js';
-import { callSupplierGenerateKey } from './supplier.js';
+import { applyLivePostMintStockUpdate, callSupplierGenerateKey } from './supplier.js';
 import { formatLicenseKey, loadProducts, sbFetch, sbRpc } from './supabase.js';
 
 interface BuyerOrderForFulfill {
@@ -128,6 +128,14 @@ export async function fulfillBuyerOrderOnce(
           idempotencyKey: `BUYER-${ord.id}`
         });
         licenseKey = upstream.keys[0] ?? '';
+        if (matchedProd) {
+          void applyLivePostMintStockUpdate(
+            matchedProd.id,
+            resolvedDurationId,
+            matchedVar?.slot ?? ord.plan_slot,
+            1
+          );
+        }
       } else {
         licenseKey = formatLicenseKey('MONTAGE');
       }

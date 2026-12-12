@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { isUnlimitedStock } from '../data/constants.ts';
 import { createClientIdempotencyKey, useDebouncedValue } from '../utils/async.ts';
 import { scrambleRevealKeys } from '../utils/motion.ts';
 import type {
@@ -7,21 +8,18 @@ import type {
   ActivityRecord,
   AuthUser,
   DepositRecord,
-  DepositTier,
   LicenseKeyRecord,
   NavPage,
+  PaymentGatewayStatus,
   ProductItem,
-  ShopBotConfig,
   SystemConfig
 } from '../types/portal.ts';
 import { CreateAccountModal } from '../components/CreateAccountModal.tsx';
 
 import {
   BoltIcon,
-  BotIcon,
   ChevronDownIcon,
   CloseIcon,
-  CodeIcon,
   CopyIcon,
   GridIcon,
   HistoryIcon,
@@ -48,7 +46,7 @@ export const DashboardView: React.FC<{
       <div className="page-split-head dash-item">
         <h1 className="page-split-title">
           <GridIcon size={18} />
-          <span>Overview</span>
+          <span>Dashboard</span>
         </h1>
         <span className="rate-pill tabular">@{user.username}</span>
       </div>
@@ -75,11 +73,11 @@ export const DashboardView: React.FC<{
       <div className="quick-actions dash-item">
         <button type="button" className="btn-primary" onClick={() => onNavigate('key-generator')}>
           <BoltIcon size={15} />
-          <span>Issue Licenses</span>
+          <span>Generate Key</span>
         </button>
-        <button type="button" className="btn-emerald" style={{ height: 44 }} onClick={() => onNavigate('add-balance')}>
+        <button type="button" className="btn-emerald" style={{ height: 42 }} onClick={() => onNavigate('add-balance')}>
           <PlusIcon size={15} />
-          <span>Add Funds</span>
+          <span>Wallet (${user.balanceUsd.toFixed(2)})</span>
         </button>
         <button type="button" className="btn-ghost" style={{ height: 44, justifyContent: 'center' }} onClick={() => onNavigate('key-history')}>
           <HistoryIcon size={15} />
@@ -121,9 +119,8 @@ export const KeyGeneratorView: React.FC<{
     prefix: string;
     idempotencyKey?: string;
   }) => Promise<string[] | null>;
-  onNavigate: (page: NavPage) => void;
   onNotify: (kind: 'success' | 'error' | 'info', msg: string) => void;
-}> = ({ products, user, onGenerate, onNavigate, onNotify }) => {
+}> = ({ products, user, onGenerate, onNotify }) => {
   const activeProducts = useMemo(() => products.filter((p) => p.status === 'ACTIVE'), [products]);
   const [selectedProductId, setSelectedProductId] = useState(activeProducts[0]?.id ?? '');
   const selectedProduct = useMemo(
@@ -170,6 +167,7 @@ export const KeyGeneratorView: React.FC<{
   const outOfStock =
     isSupplierBacked &&
     !selectedVariant?.isCustom &&
+    !isUnlimitedStock(selectedVariant?.stock) &&
     selectedVariant?.stock !== undefined &&
     selectedVariant.stock < quantity;
 
@@ -217,7 +215,7 @@ export const KeyGeneratorView: React.FC<{
       <div className="section-hero-title">
         <h1>
           <KeyIcon size={18} />
-          <span>Issue Licenses</span>
+          <span>Generate Key</span>
         </h1>
         <p>Select a product, duration plan, and quantity</p>
       </div>
@@ -239,9 +237,11 @@ export const KeyGeneratorView: React.FC<{
                 ? `${selectedVariant.slot} — $${effUnitPrice.toFixed(2)}${
                     selectedVariant.isCustom
                       ? ' (On-Demand)'
-                      : selectedVariant.stock !== undefined
-                        ? ` (${selectedVariant.stock} stock)`
-                        : ''
+                      : isUnlimitedStock(selectedVariant.stock)
+                        ? ' (Unlimited)'
+                        : selectedVariant.stock !== undefined
+                          ? ` (${selectedVariant.stock} stock)`
+                          : ''
                   }`
                 : 'Select Plan'}
             </span>
@@ -314,8 +314,8 @@ export const KeyGeneratorView: React.FC<{
         </div>
 
         {insufficient ? (
-          <button type="button" className="btn-emerald" onClick={() => onNavigate('add-balance')}>
-            Add Funds (${totalCost.toFixed(2)})
+          <button type="button" className="btn-ghost" disabled style={{ width: '100%', height: 44, justifyContent: 'center', opacity: 0.72 }}>
+            Insufficient Balance (${totalCost.toFixed(2)} needed — Contact Owner)
           </button>
         ) : (
           <button type="button" className="btn-primary" onClick={handleSubmit} disabled={busy || !selectedProduct || outOfStock}>
@@ -375,9 +375,11 @@ export const KeyGeneratorView: React.FC<{
           const eff = isOwner ? 0 : Math.round(v.priceUsd * ((100 - discountPct) / 100) * 100) / 100;
           const stockInfo = v.isCustom
             ? 'On-Demand'
-            : v.stock !== undefined
-              ? `${v.stock} in stock`
-              : 'Available';
+            : isUnlimitedStock(v.stock)
+              ? 'Unlimited'
+              : v.stock !== undefined
+                ? `${v.stock} in stock`
+                : 'Available';
           return {
             id: v.id,
             label: `${v.slot} — $${eff.toFixed(2)}`,
@@ -394,15 +396,17 @@ export const KeyGeneratorView: React.FC<{
 /* 3. Add Balance */
 export const AddBalanceView: React.FC<{
   balanceUsd?: number;
-  tiers: DepositTier[];
+  username?: string;
   system: SystemConfig;
+  paymentGateway?: PaymentGatewayStatus;
   deposits: DepositRecord[];
-}> = ({ balanceUsd, tiers, system, deposits }) => (
+}> = ({ balanceUsd, username, system, paymentGateway, deposits }) => (
   <WalletDepositSection
-    title="Wallet & Credits"
+    title="Wallet"
     balanceUsd={balanceUsd}
-    tiers={tiers}
+    username={username}
     system={system}
+    paymentGateway={paymentGateway}
     deposits={deposits}
   />
 );
@@ -410,15 +414,10 @@ export const AddBalanceView: React.FC<{
 /* 4. Key History */
 export const KeyHistoryView: React.FC<{
   keys: LicenseKeyRecord[];
-  canDeviceReset: boolean;
-  canResetKeys: boolean;
-  onKeyAction: (action: 'pause' | 'reset_hwid' | 'ban' | 'unban' | 'delete', key: string) => Promise<void>;
   onNotify: (kind: 'success' | 'error' | 'info', msg: string) => void;
-}> = ({ keys, canDeviceReset, canResetKeys, onKeyAction, onNotify }) => {
+}> = ({ keys, onNotify }) => {
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | LicenseKeyRecord['status']>('ALL');
-  const [actingKeys, setActingKeys] = useState<Set<string>>(() => new Set());
-  const inFlightKeysRef = useRef<Set<string>>(new Set());
   const debouncedQuery = useDebouncedValue(query, 200);
 
   const filtered = useMemo(() => {
@@ -429,18 +428,6 @@ export const KeyHistoryView: React.FC<{
       return k.key.toLowerCase().includes(q) || k.productName.toLowerCase().includes(q);
     });
   }, [keys, debouncedQuery, statusFilter]);
-
-  const runKeyModeration = async (action: 'pause' | 'reset_hwid' | 'ban' | 'unban' | 'delete', key: string) => {
-    if (inFlightKeysRef.current.has(key)) return;
-    inFlightKeysRef.current.add(key);
-    setActingKeys(new Set(inFlightKeysRef.current));
-    try {
-      await onKeyAction(action, key);
-    } finally {
-      inFlightKeysRef.current.delete(key);
-      setActingKeys(new Set(inFlightKeysRef.current));
-    }
-  };
 
   const copyKey = async (k: string) => {
     try {
@@ -456,7 +443,7 @@ export const KeyHistoryView: React.FC<{
       <div className="page-split-head">
         <h1 className="page-split-title">
           <HistoryIcon size={18} />
-          <span>License History</span>
+          <span>My Keys</span>
         </h1>
         <span className="rate-pill tabular">{filtered.length}</span>
       </div>
@@ -503,34 +490,13 @@ export const KeyHistoryView: React.FC<{
                     <span className={`status-pill ${item.status.toLowerCase()}`}>{item.status}</span>
                   </div>
                   <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 4 }}>
-                    {item.productName} · {item.planDuration} · Devices: {item.devicesUsed}/{item.devicesMax}
-                    {item.deviceHwid ? ` · HWID ${item.deviceHwid.slice(0, 12)}` : ''}
+                    {item.productName} · {item.planDuration}
                   </div>
                 </div>
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   <button type="button" className="btn-ghost" onClick={() => copyKey(item.key)}>
                     <CopyIcon size={13} /><span>Copy</span>
                   </button>
-                  {canDeviceReset && item.deviceHwid && (
-                    <button type="button" className="btn-ghost" disabled={actingKeys.has(item.key)} onClick={() => runKeyModeration('reset_hwid', item.key)}>
-                      Reset HWID
-                    </button>
-                  )}
-                  {canResetKeys && item.status !== 'BANNED' && (
-                    <button type="button" className="btn-ghost" disabled={actingKeys.has(item.key)} onClick={() => runKeyModeration('pause', item.key)}>
-                      {item.status === 'PAUSED' ? 'Resume' : 'Pause'}
-                    </button>
-                  )}
-                  {canResetKeys && (
-                    <button
-                      type="button"
-                      className={item.status === 'BANNED' ? 'btn-ghost' : 'btn-danger-outline'}
-                      disabled={actingKeys.has(item.key)}
-                      onClick={() => runKeyModeration(item.status === 'BANNED' ? 'unban' : 'ban', item.key)}
-                    >
-                      {item.status === 'BANNED' ? 'Unban' : 'Ban'}
-                    </button>
-                  )}
                 </div>
               </div>
             ))}
@@ -553,7 +519,7 @@ export const TransactionsView: React.FC<{
       <div className="page-split-head">
         <h1 className="page-split-title">
           <TransferIcon size={18} />
-          <span>Activity Ledger</span>
+          <span>Transactions</span>
         </h1>
         <div className="pill-tabs">
           <button
@@ -562,7 +528,7 @@ export const TransactionsView: React.FC<{
             style={{ borderColor: tab === 'activities' ? 'var(--accent-strong)' : undefined }}
             onClick={() => setTab('activities')}
           >
-            Activity Ledger ({activities.length})
+            Activity ({activities.length})
           </button>
           <button
             type="button"
@@ -614,244 +580,7 @@ export const TransactionsView: React.FC<{
   );
 };
 
-/* 6. API Access */
-export const ApiAccessView: React.FC<{
-  apiKey: string;
-  products: ProductItem[];
-  discountPercent?: number;
-  onRotateKey: () => Promise<void>;
-  onNotify: (kind: 'success' | 'error' | 'info', msg: string) => void;
-}> = ({ apiKey, products, discountPercent = 0, onRotateKey, onNotify }) => {
-  const [revealed, setRevealed] = useState(false);
-  const [rotating, setRotating] = useState(false);
-  const [lang, setLang] = useState<'curl' | 'js' | 'py'>('curl');
-  const rotateLockRef = useRef(false);
-
-  const handleRotate = async () => {
-    if (rotateLockRef.current) return;
-    rotateLockRef.current = true;
-    setRotating(true);
-    try {
-      await onRotateKey();
-    } finally {
-      rotateLockRef.current = false;
-      setRotating(false);
-    }
-  };
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://montage-corporation.vercel.app';
-  const endpoint = `${origin}/api/v1/generate_key`;
-  const catalogEndpoint = `${origin}/api/v1/catalog`;
-  const masked = apiKey ? `${apiKey.slice(0, 8)}••••••••${apiKey.slice(-4)}` : 'Not Generated';
-
-  const activeCatalogRows = useMemo(() => {
-    const rows: { durationId: number; productName: string; slot: string; priceUsd: number; stock: number; isCustom: boolean }[] = [];
-    for (const p of products.filter((item) => item.status === 'ACTIVE')) {
-      p.variants.forEach((v, idx) => {
-        const eff = Math.round(v.priceUsd * ((100 - discountPercent) / 100) * 100) / 100;
-        rows.push({
-          durationId: v.durationId ?? idx,
-          productName: p.name,
-          slot: v.slot,
-          priceUsd: eff,
-          stock: v.stock ?? 0,
-          isCustom: Boolean(v.isCustom)
-        });
-      });
-    }
-    return rows;
-  }, [products, discountPercent]);
-
-  const sampleDur = activeCatalogRows.find((r) => r.isCustom || r.stock > 0)?.durationId ?? activeCatalogRows[0]?.durationId ?? 0;
-
-  const copyText = async (val: string, label: string) => {
-    try {
-      await navigator.clipboard.writeText(val);
-      onNotify('success', `Copied ${label}`);
-    } catch {
-      onNotify('info', val);
-    }
-  };
-
-  const snippets = {
-    curl: `# 1. Fetch live catalog & duration_ids\ncurl -s "${catalogEndpoint}" \\\n  -H "Authorization: Bearer ${revealed ? apiKey : '<API_KEY>'}"\n\n# 2. Generate license key\ncurl -s -X POST "${endpoint}" \\\n  -H "Authorization: Bearer ${revealed ? apiKey : '<API_KEY>'}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"duration_id": ${sampleDur}, "quantity": 1, "idempotency_key": "order-123"}'`,
-    js: `const res = await fetch('${endpoint}', {\n  method: 'POST',\n  headers: {\n    'Authorization': 'Bearer ${revealed ? apiKey : '<API_KEY>'}',\n    'Content-Type': 'application/json'\n  },\n  body: JSON.stringify({ duration_id: ${sampleDur}, quantity: 1, idempotency_key: 'order-123' })\n});\nconst data = await res.json();`,
-    py: `import requests\nr = requests.post(\n    '${endpoint}',\n    headers={'Authorization': 'Bearer ${revealed ? apiKey : '<API_KEY>'}'},\n    json={'duration_id': ${sampleDur}, 'quantity': 1, 'idempotency_key': 'order-123'}\n)\nprint(r.json())`
-  };
-
-  return (
-    <div>
-      <div className="page-split-head">
-        <h1 className="page-split-title">
-          <CodeIcon size={18} />
-          <span>Developer API</span>
-        </h1>
-      </div>
-
-      <div className="cyber-frame" style={{ marginBottom: 14 }}>
-        <div className="field-group">
-          <div className="field-label">Issue License Endpoint</div>
-          <div className="data-row">
-            <span className="mono-code">{endpoint}</span>
-            <button type="button" className="btn-ghost" onClick={() => copyText(endpoint, 'Endpoint')}>
-              <CopyIcon size={13} /><span>Copy</span>
-            </button>
-          </div>
-        </div>
-        <div className="field-group">
-          <div className="field-label">Live Catalog Endpoint</div>
-          <div className="data-row">
-            <span className="mono-code">{catalogEndpoint}</span>
-            <button type="button" className="btn-ghost" onClick={() => copyText(catalogEndpoint, 'Catalog URL')}>
-              <CopyIcon size={13} /><span>Copy</span>
-            </button>
-          </div>
-        </div>
-        <div className="field-group" style={{ marginBottom: 0 }}>
-          <div className="field-label">API Key</div>
-          <div className="data-row">
-            <span className="mono-code" style={{ color: '#8ee0ff', wordBreak: 'break-all' }}>{revealed ? apiKey : masked}</span>
-            <div style={{ display: 'flex', gap: 6 }}>
-              <button type="button" className="btn-ghost" onClick={() => setRevealed((r) => !r)}>
-                {revealed ? 'Hide' : 'Reveal'}
-              </button>
-              {apiKey && (
-                <button type="button" className="btn-ghost" onClick={() => copyText(apiKey, 'API Key')}>
-                  <CopyIcon size={13} /><span>Copy</span>
-                </button>
-              )}
-              <button type="button" className="btn-danger-outline" disabled={rotating} onClick={() => void handleRotate()}>
-                {rotating ? 'Rotating...' : apiKey ? 'Rotate' : 'Generate'}
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div className="cyber-frame" style={{ marginBottom: 14 }}>
-        <div className="page-split-head" style={{ marginBottom: 10 }}>
-          <div className="pill-tabs">
-            {(['curl', 'js', 'py'] as const).map((t) => (
-              <button
-                key={t}
-                type="button"
-                className="btn-ghost"
-                style={{ textTransform: 'uppercase', borderColor: lang === t ? 'var(--accent-strong)' : undefined }}
-                onClick={() => setLang(t)}
-              >
-                {t}
-              </button>
-            ))}
-          </div>
-          <button type="button" className="btn-ghost" onClick={() => copyText(snippets[lang], 'snippet')}>
-            <CopyIcon size={13} /><span>Copy</span>
-          </button>
-        </div>
-        <pre className="code-block">{snippets[lang]}</pre>
-      </div>
-
-      {activeCatalogRows.length > 0 && (
-        <div className="cyber-frame">
-          <div className="page-split-head" style={{ marginBottom: 10 }}>
-            <strong style={{ fontSize: 13 }}>Catalog Duration IDs</strong>
-            {discountPercent > 0 && <span className="bonus-badge">{discountPercent}% off</span>}
-          </div>
-          <div className="data-list" style={{ maxHeight: 280, overflowY: 'auto' }}>
-            {activeCatalogRows.map((r) => (
-              <div key={`${r.durationId}-${r.productName}-${r.slot}`} className="data-row">
-                <div>
-                  <strong className="mono-code" style={{ color: '#8ee0ff', marginRight: 8 }}>#{r.durationId}</strong>
-                  <span style={{ fontSize: 13 }}>{r.productName} · {r.slot}</span>
-                </div>
-                <span className="mono-code tabular" style={{ fontSize: 12 }}>
-                  ${r.priceUsd.toFixed(2)} · {r.isCustom ? 'On-Demand' : `${r.stock} stock`}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-};
-
-/* 7. My Shop Bot */
-export const ShopBotView: React.FC<{
-  shopBot: ShopBotConfig;
-  onSave: (next: ShopBotConfig) => Promise<void>;
-}> = ({ shopBot, onSave }) => {
-  const [form, setForm] = useState(shopBot);
-  const [busy, setBusy] = useState(false);
-  const submitLockRef = useRef(false);
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (submitLockRef.current) return;
-    submitLockRef.current = true;
-    setBusy(true);
-    try {
-      await onSave(form);
-    } finally {
-      submitLockRef.current = false;
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="narrow-shell">
-      <div className="page-split-head">
-        <h1 className="page-split-title">
-          <BotIcon size={18} />
-          <span>Telegram Alerts</span>
-        </h1>
-        <span className={`status-pill ${form.enabled ? 'active' : 'suspended'}`}>
-          {form.enabled ? 'ACTIVE' : 'DISABLED'}
-        </span>
-      </div>
-
-      <form className="cyber-frame" onSubmit={handleSubmit}>
-        <div className="field-group">
-          <label className="field-label">Bot Username</label>
-          <input className="text-input mono-code" value={form.botUsername} onChange={(e) => setForm((p) => ({ ...p, botUsername: e.target.value }))} />
-        </div>
-        <div className="field-group">
-          <label className="field-label">Bot Token</label>
-          <input type="password" className="text-input mono-code" value={form.botToken} onChange={(e) => setForm((p) => ({ ...p, botToken: e.target.value }))} />
-        </div>
-        <div className="field-group">
-          <label className="field-label">Low-Balance Alert ($ USD)</label>
-          <input type="number" step="0.01" className="text-input tabular" value={form.lowBalanceThresholdUsd} onChange={(e) => setForm((p) => ({ ...p, lowBalanceThresholdUsd: Number(e.target.value) || 0 }))} />
-        </div>
-        <div className="field-group">
-          <label className="field-label">Welcome Message</label>
-          <textarea className="text-area" value={form.welcomeMessage} onChange={(e) => setForm((p) => ({ ...p, welcomeMessage: e.target.value }))} />
-        </div>
-        <div className="perm-grid" style={{ marginBottom: 14 }}>
-          <label className={`perm-tile ${form.enabled ? 'is-checked' : ''}`}>
-            <input type="checkbox" checked={form.enabled} onChange={(e) => setForm((p) => ({ ...p, enabled: e.target.checked }))} />
-            <span>Enabled</span>
-          </label>
-          <label className={`perm-tile ${form.notifyOnKeyMint ? 'is-checked' : ''}`}>
-            <input type="checkbox" checked={form.notifyOnKeyMint} onChange={(e) => setForm((p) => ({ ...p, notifyOnKeyMint: e.target.checked }))} />
-            <span>Mint Alerts</span>
-          </label>
-          <label className={`perm-tile ${form.notifyOnDeposit ? 'is-checked' : ''}`}>
-            <input type="checkbox" checked={form.notifyOnDeposit} onChange={(e) => setForm((p) => ({ ...p, notifyOnDeposit: e.target.checked }))} />
-            <span>Deposit Alerts</span>
-          </label>
-          <label className={`perm-tile ${form.notifyOnLowBalance ? 'is-checked' : ''}`}>
-            <input type="checkbox" checked={form.notifyOnLowBalance} onChange={(e) => setForm((p) => ({ ...p, notifyOnLowBalance: e.target.checked }))} />
-            <span>Low Balance</span>
-          </label>
-        </div>
-        <button type="submit" className="btn-primary" disabled={busy}>
-          {busy ? 'Saving...' : 'Save Settings'}
-        </button>
-      </form>
-    </div>
-  );
-};
-
-/* 8. Sub-Sellers */
+/* 6. Sub-Sellers */
 export const SubSellersView: React.FC<{
   subSellers: AccountRecord[];
   parentBalance: number;
@@ -907,7 +636,7 @@ export const SubSellersView: React.FC<{
       <div className="page-split-head">
         <h1 className="page-split-title">
           <UsersIcon size={18} />
-          <span>Partner Network</span>
+          <span>Sub-Sellers</span>
         </h1>
         <button type="button" className="btn-emerald" style={{ width: 'auto', height: 36, padding: '0 14px' }} onClick={() => setCreateOpen(true)}>
           <PlusIcon size={14} /><span>Create Account</span>

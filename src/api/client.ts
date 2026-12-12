@@ -1,11 +1,9 @@
 import type {
   AccountPermissions,
   BuyerOrderRecord,
-  DepositTier,
   PortalBootstrapPayload,
   PortalRole,
   ProductItem,
-  ShopBotConfig,
   SystemConfig
 } from '../types/portal.ts';
 import { createClientIdempotencyKey } from '../utils/async.ts';
@@ -294,20 +292,6 @@ export const portalApi = {
     });
   },
 
-  submitDeposit(payload: {
-    tier: DepositTier;
-    method: string;
-  }): Promise<{ success: boolean; paymentId?: string; status?: string }> {
-    return apiRequest(
-      '/api/deposits',
-      {
-        method: 'POST',
-        body: JSON.stringify({ action: 'create', ...payload })
-      },
-      0
-    );
-  },
-
   reviewDeposit(payload: {
     depositId: string;
     decision: 'COMPLETED' | 'REJECTED';
@@ -430,20 +414,6 @@ export const portalApi = {
     return apiRequest('/api/admin/action', {
       method: 'POST',
       body: JSON.stringify({ type: 'save_supplier', supplier })
-    });
-  },
-
-  saveShopBot(shopBot: ShopBotConfig): Promise<{ success: boolean }> {
-    return apiRequest('/api/portal/settings', {
-      method: 'POST',
-      body: JSON.stringify({ type: 'shop_bot', shopBot })
-    });
-  },
-
-  rotateApiKey(): Promise<{ apiKey: string }> {
-    return apiRequest('/api/portal/settings', {
-      method: 'POST',
-      body: JSON.stringify({ type: 'rotate_api_key' })
     });
   },
 

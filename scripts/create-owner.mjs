@@ -34,13 +34,13 @@ const res = await fetch(`${url}/rest/v1/rpc/rpc_montage_create_account`, {
       generateKeys: true,
       keyHistory: true,
       transactions: true,
-      telegramBot: true,
+      telegramBot: false,
       addBalance: true,
       deposits: true,
       subResellers: true,
       deviceReset: true,
       resetKeys: true,
-      apiAccess: true
+      apiAccess: false
     }
   })
 });

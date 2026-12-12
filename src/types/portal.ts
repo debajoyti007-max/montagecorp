@@ -6,8 +6,6 @@ export type NavPage =
   | 'key-history'
   | 'transactions'
   | 'add-balance'
-  | 'api-access'
-  | 'shop-bot'
   | 'sub-sellers'
   | 'profile'
   | 'admin-overview'
@@ -79,6 +77,7 @@ export interface ProductVariant {
   supplierPriceUsd?: number;
   durationId?: number;
   stock?: number;
+  inStock?: boolean;
   isCustom?: boolean;
 }
 
@@ -193,6 +192,17 @@ export interface SystemConfig {
   usdtToInrRate: number;
   allowBuyerSelfHwidReset: boolean;
   maintenanceMode: boolean;
+  minTopupUsd?: number;
+  maxTopupUsd?: number;
+}
+
+export interface PaymentGatewayStatus {
+  configured: boolean;
+  provider: 'none' | 'phonepe' | 'cashfree' | 'payu' | 'upi';
+  label: string;
+  currency: 'INR';
+  depositEndpoint: string;
+  checkoutEndpoint: string;
 }
 
 export interface SupplierConfigPublic {
@@ -229,7 +239,7 @@ export interface AuthUser {
   permissions: AccountPermissions;
   discountPercent?: number;
   allowedProducts?: string[];
-  apiKey: string;
+  apiKey?: string;
 }
 
 export interface PortalBootstrapPayload {
@@ -244,6 +254,7 @@ export interface PortalBootstrapPayload {
   buyerOrders: BuyerOrderRecord[];
   shopBot: ShopBotConfig;
   system: SystemConfig;
+  paymentGateway?: PaymentGatewayStatus;
   supplier?: SupplierConfigPublic;
   supplierBalance?: SupplierBalanceSnapshot;
   financeSummary?: FinanceSummary;

@@ -104,6 +104,19 @@ export function roundMoney(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
+export const UNLIMITED_STOCK_THRESHOLD = 999_000;
+
+export function isUnlimitedStock(stock: number | undefined): boolean {
+  return typeof stock === 'number' && Number.isFinite(stock) && stock >= UNLIMITED_STOCK_THRESHOLD;
+}
+
+export function formatStockLabel(stock: number | undefined, isCustom?: boolean, compact = false): string {
+  if (isCustom) return compact ? '∞' : 'On-Demand';
+  if (isUnlimitedStock(stock)) return compact ? '∞' : 'Unlimited';
+  if (typeof stock !== 'number' || !Number.isFinite(stock)) return compact ? '—' : 'Available';
+  return String(Math.max(0, Math.floor(stock)));
+}
+
 export function computeDepositPayableInr(payUsd: number, usdtToInrRate: number): number {
   return roundMoney(Math.max(0, payUsd) * Math.max(1, usdtToInrRate));
 }

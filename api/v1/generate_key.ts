@@ -24,6 +24,13 @@ export async function POST(request: Request): Promise<Response> {
       return applyRateLimitHeaders(errorResponse('Missing Authorization: Bearer <API_KEY> header.', 401), ipGate.result);
     }
 
+    if (process.env.ENABLE_EXTERNAL_V1_API !== '1') {
+      return applyRateLimitHeaders(
+        errorResponse('Forbidden: External API key minting is disabled on this portal.', 403),
+        ipGate.result
+      );
+    }
+
     const actor = await resolveApiKeyAccount(token);
     if (!actor) {
       return applyRateLimitHeaders(errorResponse('Invalid or revoked Bearer API key.', 401), ipGate.result);

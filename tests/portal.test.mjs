@@ -8,6 +8,7 @@ import {
   DEFAULT_BUYER_PERMISSIONS,
   DEFAULT_SELLER_PERMISSIONS,
   DEPOSIT_TIERS,
+  isUnlimitedStock,
   mapPermissionsFromDb,
   normalizeProductVariants,
   normalizeRole,
@@ -31,7 +32,13 @@ import {
   mintLicenseKeys,
   timingSafeEqualStr
 } from '../.api-dist/_lib/supabase.js';
-import { fetchSupplierBalance, fetchSupplierCatalog } from '../.api-dist/_lib/supplier.js';
+import {
+  fetchSupplierBalance,
+  fetchSupplierCatalog,
+  overlayLiveSupplierStocks,
+  stripSupplierMarginsForPublic,
+  stripSupplierMarginsForReseller
+} from '../.api-dist/_lib/supplier.js';
 import { GET as routerGet, POST as routerPost } from '../.api-dist/router.js';
 import { POST as v1GeneratePost } from '../.api-dist/v1/generate_key.js';
 import { POST as v1VerifyPost } from '../.api-dist/v1/verify_key.js';
@@ -1066,6 +1073,8 @@ test('GET /api/portal/public returns edge-cacheable public showcase payload with
     assert.equal(body.products.length, 1);
     assert.equal(body.products[0].supplierProductId, undefined);
     assert.equal(body.products[0].variants[0].supplierPriceUsd, undefined);
+    assert.equal(body.products[0].variants[0].stock, undefined);
+    assert.equal(body.products[0].variants[0].inStock, true);
     assert.equal('razorpay' in body, false);
   } finally {
     globalThis.fetch = prevFetch;
@@ -1441,6 +1450,11 @@ test('Owner review_deposit/review_order handle legacy Razorpay drafts cleanly, l
     const pubJson = await pubRes.json();
     assert.equal('upiId' in pubJson.system, false);
     assert.equal('trc20Address' in pubJson.system, false);
+    assert.equal(pubJson.system.minTopupUsd, 1);
+    assert.equal(pubJson.system.maxTopupUsd, 100);
+    assert.equal(pubJson.paymentGateway.configured, false);
+    assert.equal(pubJson.paymentGateway.currency, 'INR');
+    assert.equal(pubJson.paymentGateway.depositEndpoint, '/api/deposits');
 
     // 2. Owner review_deposit/review_order refuse COMPLETED on legacy Razorpay drafts (410)
     const depLegacyBlock = await routerPost(
@@ -2133,5 +2147,165 @@ test('Reseller downline ban moderation enforces strict downline isolation and ke
     globalThis.fetch = prevFetch;
     restoreEnv('SUPABASE_URL', prevUrl);
     restoreEnv('SUPABASE_SECRET_KEY', prevKey);
+  }
+});
+
+test('Customer views hide numeric stocks, live overlay syncs stock, and API key portal exposure is disabled', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevUrl = process.env.SUPABASE_URL;
+  const prevKey = process.env.SUPABASE_SECRET_KEY;
+  const prevSupUrl = process.env.SUPPLIER_API_URL;
+  const prevSupTok = process.env.SUPPLIER_API_TOKEN;
+  const prevExtApi = process.env.ENABLE_EXTERNAL_V1_API;
+
+  process.env.SUPABASE_URL = 'https://mock-sb.supabase.co';
+  process.env.SUPABASE_SECRET_KEY = 'mock-secret-key-value';
+  process.env.SUPPLIER_API_URL = 'https://sellerdashboard.store/api/v1';
+  process.env.SUPPLIER_API_TOKEN = 'VSD_mock_live_token';
+  delete process.env.ENABLE_EXTERNAL_V1_API;
+
+  assert.equal(isUnlimitedStock(999999), true);
+  assert.equal(isUnlimitedStock(30), false);
+
+  const sampleProducts = [
+    {
+      id: 'sup-101-alpha',
+      name: 'Alpha Regedit iOS',
+      platform: 'iOS',
+      version: '1.0',
+      downloadUrl: '',
+      status: 'ACTIVE',
+      supplierProductId: 101,
+      source: 'supplier',
+      variants: [
+        { id: 'dur-5', slot: '1 Day', days: 1, priceUsd: 2.5, supplierPriceUsd: 1.0, durationId: 5, stock: 939, isCustom: false },
+        { id: 'dur-6', slot: '7 Days', days: 7, priceUsd: 8.0, supplierPriceUsd: 4.0, durationId: 6, stock: 0, isCustom: false },
+        { id: 'dur-7', slot: '30 Days', days: 30, priceUsd: 20.0, supplierPriceUsd: 10.0, durationId: 7, stock: 999999, isCustom: false }
+      ]
+    }
+  ];
+
+  const pubStripped = stripSupplierMarginsForPublic(sampleProducts);
+  assert.equal(pubStripped[0].variants[0].stock, undefined);
+  assert.equal(pubStripped[0].variants[0].inStock, true);
+  assert.equal(pubStripped[0].variants[1].stock, undefined);
+  assert.equal(pubStripped[0].variants[1].inStock, false);
+
+  const resellerStripped = stripSupplierMarginsForReseller(sampleProducts);
+  assert.equal(resellerStripped[0].variants[0].stock, 939);
+  assert.equal(resellerStripped[0].variants[0].supplierPriceUsd, undefined);
+
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('catalog.php')) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          catalog: [
+            { product_id: 101, duration_id: 5, name: 'Alpha Regedit iOS', duration: '1 Day', price: 1.0, is_custom: 0, stock: 934 },
+            { product_id: 101, duration_id: 6, name: 'Alpha Regedit iOS', duration: '7 Days', price: 4.0, is_custom: 0, stock: 12 },
+            { product_id: 101, duration_id: 7, name: 'Alpha Regedit iOS', duration: '30 Days', price: 10.0, is_custom: 0, stock: 999999 }
+          ]
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.includes('/rest/v1/montage_config')) {
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+    if (u.includes('/rest/v1/montage_sessions')) {
+      return new Response(
+        JSON.stringify([
+          {
+            account_id: 'owner-1',
+            expires_at: new Date(Date.now() + 3600_000).toISOString(),
+            account: {
+              id: 'owner-1',
+              username: 'mc_owner',
+              email: 'owner@example.com',
+              role: 'owner',
+              balance_usd: 100,
+              uplink: 'system',
+              status: 'ACTIVE',
+              permissions: DEFAULT_SELLER_PERMISSIONS
+            }
+          }
+        ]),
+        { status: 200 }
+      );
+    }
+    if (u.includes('/rest/v1/montage_products')) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 'sup-101-alpha',
+            name: 'Alpha Regedit iOS',
+            platform: 'iOS',
+            version: '1.0',
+            download_url: '',
+            status: 'ACTIVE',
+            supplier_product_id: 101,
+            source: 'supplier',
+            variants: sampleProducts[0].variants
+          }
+        ]),
+        { status: 200 }
+      );
+    }
+    return new Response(JSON.stringify([]), { status: 200 });
+  };
+
+  try {
+    const overlaid = await overlayLiveSupplierStocks(sampleProducts, true);
+    assert.equal(overlaid[0].variants[0].stock, 934);
+    assert.equal(overlaid[0].variants[0].priceUsd, 2.5);
+    assert.equal(overlaid[0].variants[1].stock, 12);
+    assert.equal(overlaid[0].variants[1].inStock, true);
+
+    const stateRes = await stateGet(
+      new Request('https://montage.test/api/portal/state', {
+        headers: { Authorization: 'Bearer mc_sess_owner_test' }
+      })
+    );
+    assert.equal(stateRes.status, 200);
+    const stateBody = await stateRes.json();
+    assert.equal(stateBody.user.apiKey, '');
+    assert.equal(stateBody.shopBot.botUsername, '');
+    assert.equal(stateBody.products[0].variants[0].stock, 934);
+
+    const rotateRes = await routerPost(
+      new Request('https://montage.test/api/router?route=portal/settings', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer mc_sess_owner_test' },
+        body: JSON.stringify({ type: 'rotate_api_key' })
+      })
+    );
+    assert.equal(rotateRes.status, 403);
+
+    const shopBotRes = await routerPost(
+      new Request('https://montage.test/api/router?route=portal/settings', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer mc_sess_owner_test' },
+        body: JSON.stringify({ type: 'shop_bot', shopBot: { enabled: true } })
+      })
+    );
+    assert.equal(shopBotRes.status, 403);
+
+    const extV1Res = await v1GeneratePost(
+      new Request('https://montage.test/api/v1/generate_key', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer MC_LIVE_stolen_key_123456' },
+        body: JSON.stringify({ duration_id: 5, quantity: 1 })
+      })
+    );
+    assert.equal(extV1Res.status, 403);
+  } finally {
+    resetRateLimitsForTests();
+    globalThis.fetch = prevFetch;
+    restoreEnv('SUPABASE_URL', prevUrl);
+    restoreEnv('SUPABASE_SECRET_KEY', prevKey);
+    restoreEnv('SUPPLIER_API_URL', prevSupUrl);
+    restoreEnv('SUPPLIER_API_TOKEN', prevSupTok);
+    restoreEnv('ENABLE_EXTERNAL_V1_API', prevExtApi);
   }
 });

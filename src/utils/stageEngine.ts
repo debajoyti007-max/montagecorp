@@ -12,11 +12,10 @@ export interface StageHudRefs {
 export interface StageStatusSnapshot {
   qualityPref: QualityPreference;
   activeQuality: QualityTier;
-  usingVideo: boolean;
-  videoLoop: boolean;
-  hasCustomImage: boolean;
   backend: 'webgl' | 'canvas2d';
 }
+
+const DEFAULT_STAGE_IMAGE_URL = '/assets/gaming-stage-4k.webp';
 
 const STAGE_VERT_SRC = `
 attribute vec2 aPos;
@@ -67,11 +66,11 @@ vec2 getCoverUv(vec2 uv, float viewAspect, float texAspect) {
 }
 
 void main() {
-  vec3 col = vec3(0.015, 0.010, 0.032);
+  vec3 col = mix(vec3(0.015, 0.012, 0.040), vec3(0.004, 0.004, 0.014), vUv.y);
 
   if (uHasTexture > 0.5) {
     vec2 baseUv = getCoverUv(vUv, uAspect, uTexAspect);
-    vec2 focalCenter = uAspect < 1.0 ? vec2(0.50, 0.46) : vec2(0.50, 0.50);
+    vec2 focalCenter = uAspect < 1.0 ? vec2(0.50, 0.45) : vec2(0.50, 0.48);
     vec2 parallaxShift = vec2(-uMouse.x, uMouse.y) * 0.004;
     if (uQuality > 0.5) {
       vec4 probe = texture2D(uTexFull, clamp(baseUv, vec2(0.002), vec2(0.998)));
@@ -89,56 +88,51 @@ void main() {
       vec3 n3 = texture2D(uTexFull, uv + vec2(0.0, uTexelSize.y)).rgb;
       vec3 n4 = texture2D(uTexFull, uv - vec2(0.0, uTexelSize.y)).rgb;
       vec3 blur = (n1 + n2 + n3 + n4) * 0.25;
-      col = clamp(center + (center - blur) * 0.44, 0.0, 1.0);
+      col = clamp(center + (center - blur) * 0.42, 0.0, 1.0);
     } else {
       col = center;
     }
-    col = pow(col, vec3(1.03)) * 1.02;
-  } else if (uQuality < 0.5) {
-    vec2 p = (vUv - 0.5) * vec2(max(uAspect, 0.55), 1.0);
-    float horizonY = -0.06 + uScroll * 0.08;
-    float coreGlow = exp(-dot(p - vec2(0.0, horizonY), p - vec2(0.0, horizonY)) * 2.2);
-    float horizonBeam = exp(-abs(p.y - horizonY) * 65.0);
-    col += uAccentColor * coreGlow * 0.36;
-    col += uSecondaryColor * exp(-dot(p - vec2(0.25, 0.12), p - vec2(0.25, 0.12)) * 3.8) * 0.16;
-    col += mix(uAccentColor, vec3(1.0), 0.55) * horizonBeam * 0.36;
-  } else {
-    vec2 p = (vUv - 0.5) * vec2(max(uAspect, 0.55), 1.0);
-    vec2 shift = vec2(-uMouse.x * 0.08, uMouse.y * 0.05);
-    float horizonY = -0.06 + uMouse.y * 0.035 + uScroll * 0.08;
 
-    float coreGlow = exp(-dot(p - shift - vec2(0.0, horizonY + 0.04), p - shift - vec2(0.0, horizonY + 0.04)) * 2.2);
-    float w1 = sin(p.x * 2.6 + uTime * 0.35 + shift.x * 4.0) * 0.11;
-    float w2 = cos(p.x * 4.1 - uTime * 0.27) * 0.07;
-    float ribbonA = exp(-abs(p.y - horizonY - 0.14 - w1) * 7.5);
-    float ribbonB = exp(-abs(p.y - horizonY - 0.08 - w2) * 10.5);
+    // Center readability attenuation: keeps cards and typography razor-sharp while sides stay vivid
+    float centerColumn = exp(-pow((vUv.x - 0.5) * 1.95, 2.0));
+    col *= mix(1.0, 0.72, centerColumn * (1.0 - vUv.y * 0.25));
 
-    col += uAccentColor * coreGlow * 0.34;
-    col += mix(uAccentColor, vec3(1.0), 0.22) * ribbonA * 0.24;
-    col += uSecondaryColor * ribbonB * 0.28;
+    // Kinetic gaming motion ribbons, horizon pulse, and interactive cursor ambiance
+    if (uQuality > 0.5) {
+      vec2 waveUv = vec2(vUv.x * uAspect, vUv.y);
+      float tFlow = uTime * 0.42 + uScroll * 1.8;
 
-    float distToHorizon = horizonY - p.y;
-    if (distToHorizon > 0.002) {
-      float depth = 0.26 / max(distToHorizon, 0.008);
-      vec2 planeUv = vec2((p.x - shift.x * 0.5) * depth, depth + uScroll * 3.5 + uTime * 0.35);
-      vec2 cell = abs(fract(planeUv * 1.15 - 0.5) - 0.5);
+      // Primary flowing stealth energy ribbon
+      float curveA = 0.58 + 0.085 * sin(waveUv.x * 2.1 - tFlow) + 0.035 * cos(waveUv.x * 4.3 + tFlow * 0.7);
+      float ribbonA = exp(-abs(vUv.y - curveA) * 18.0) * (0.45 + 0.55 * smoothstep(0.15, 0.9, abs(vUv.x - 0.5) * 1.4));
 
-      float pxSize = 1.35 / max(min(uResolution.x, uResolution.y), 1.0);
-      vec2 aa = clamp(vec2(pxSize * depth * 3.8, pxSize * depth * depth * 2.4), vec2(0.008), vec2(0.45));
-      float gx = (1.0 - smoothstep(0.0, aa.x, cell.x)) * (1.0 - smoothstep(0.16, 0.44, cell.x));
-      float gy = (1.0 - smoothstep(0.0, aa.y, cell.y)) * (1.0 - smoothstep(0.14, 0.40, cell.y));
-      float gridLine = max(gx, gy);
+      // Secondary counter-drifting kinetic wave
+      float curveB = 0.42 + 0.075 * cos(waveUv.x * 1.8 + tFlow * 0.85) + 0.025 * sin(waveUv.x * 5.2 - tFlow * 1.2);
+      float ribbonB = exp(-abs(vUv.y - curveB) * 22.0) * (0.35 + 0.65 * (1.0 - vUv.y));
 
-      float fade = exp(-depth * 0.11) * smoothstep(0.002, 0.04, distToHorizon);
-      col += mix(uAccentColor, vec3(0.95), 0.35) * gridLine * fade * 0.32;
-      col += uAccentColor * exp(-distToHorizon * 18.0) * 0.22;
+      col += uAccentColor * ribbonA * 0.085;
+      col += uSecondaryColor * ribbonB * 0.075;
+
+      // Traveling cyber pulse wave upward across stealth deck
+      float scanBand = sin(vUv.y * 14.0 - uTime * 1.25 - uScroll * 4.0) * 0.5 + 0.5;
+      float floorMask = smoothstep(0.55, 0.05, vUv.y);
+      col += mix(uAccentColor, uSecondaryColor, 0.4) * pow(scanBand, 6.0) * floorMask * 0.045;
+
+      // Subtle reactive pointer aura
+      vec2 mouseUv = vec2(0.5 + uMouse.x * 0.35, 0.5 - uMouse.y * 0.35);
+      float mouseDist = length((vUv - mouseUv) * vec2(uAspect, 1.0));
+      col += uAccentColor * exp(-mouseDist * 3.2) * 0.048;
+
+      // Crisp micro-sparkle shimmer only on edge rim highlights
+      float peak = max(col.r, max(col.g, col.b));
+      float shimmer = 0.5 + 0.5 * sin(uTime * 2.6 + uv.x * 22.0 + uv.y * 16.0);
+      col += col * smoothstep(0.45, 0.92, peak) * shimmer * 0.08;
     }
 
-    float horizonBeam = exp(-abs(p.y - horizonY) * 85.0);
-    col += mix(uAccentColor, vec3(1.0), 0.65) * horizonBeam * 0.42;
+    col = pow(col, vec3(1.03)) * 0.96;
   }
 
-  col *= (1.0 - smoothstep(0.10, 0.55, uScroll) * 0.34);
+  col *= (1.0 - smoothstep(0.12, 0.65, uScroll) * 0.24);
   col = clamp(col + triDither(gl_FragCoord.xy), 0.0, 1.0);
   gl_FragColor = vec4(col, 1.0);
 }
@@ -285,7 +279,6 @@ function isPow2(v: number): boolean {
 export class StageEngine {
   private webglCanvas: HTMLCanvasElement | null = null;
   private fallbackCanvas: HTMLCanvasElement | null = null;
-  private videoEl: HTMLVideoElement | null = null;
   private hudRefs: StageHudRefs = {};
   private statusListeners = new Set<(snap: StageStatusSnapshot) => void>();
 
@@ -305,10 +298,8 @@ export class StageEngine {
   private currentProgress = 0;
   private prefersReducedMotion = false;
 
-  private usingVideo = false;
-  private videoLoop = true;
-  private activeObjectUrl: string | null = null;
-  private customImage: HTMLImageElement | null = null;
+  private activeImage: HTMLImageElement | null = null;
+  private imageLoadSeq = 0;
 
   private gl: WebGLRenderingContext | null = null;
   private isWebGL2 = false;
@@ -359,9 +350,6 @@ export class StageEngine {
     return {
       qualityPref: this.qualityPref,
       activeQuality: this.activeQuality,
-      usingVideo: this.usingVideo,
-      videoLoop: this.videoLoop,
-      hasCustomImage: Boolean(this.customImage),
       backend: this.backend
     };
   }
@@ -381,7 +369,7 @@ export class StageEngine {
 
   public registerHudRefs(refs: StageHudRefs): void {
     this.hudRefs = refs;
-    this.updateHudDom(3.6, 26 - this.currentProgress * 6.5);
+    this.updateHudDom();
   }
 
   public setTheme(themeId: ThemeId): void {
@@ -403,7 +391,7 @@ export class StageEngine {
       document.documentElement.dataset.quality = tier;
     }
     this.resize();
-    this.updateHudDom(3.6 - this.mouseY * 0.42, 26 - this.currentProgress * 6.5);
+    this.updateHudDom();
     this.emitStatus();
     if (this.prefersReducedMotion) {
       this.renderStatic();
@@ -433,96 +421,22 @@ export class StageEngine {
     window.scrollTo({ top: this.currentProgress > 0.88 ? 0 : maxScroll, behavior: 'smooth' });
   }
 
-  public toggleVideoLoop(): void {
-    this.videoLoop = !this.videoLoop;
-    if (this.videoEl) {
-      this.videoEl.loop = this.videoLoop;
-      if (this.usingVideo) {
-        if (this.videoLoop) {
-          this.videoEl.play().catch(() => {});
-        } else {
-          this.videoEl.pause();
-        }
-      }
-    }
-    this.emitStatus();
-  }
-
-  public enableMediaFile(file: File | null | undefined): void {
-    if (!file) return;
-    const isVideo = (file.type && file.type.startsWith('video/')) || /\.(mp4|webm)$/i.test(file.name);
-    const isImage =
-      (file.type && file.type.startsWith('image/')) || /\.(png|jpe?g|webp|gif|avif)$/i.test(file.name);
-    if (!isVideo && !isImage) return;
-
-    this.revokeObjectUrl();
-    const url = URL.createObjectURL(file);
-    this.activeObjectUrl = url;
-
-    if (isVideo && this.videoEl) {
-      this.clearImageTexture();
-      this.usingVideo = true;
-      this.videoEl.src = url;
-      this.videoEl.loop = this.videoLoop;
-      this.videoEl.style.display = 'block';
-      if (this.webglCanvas) this.webglCanvas.style.display = 'none';
-      if (this.fallbackCanvas) this.fallbackCanvas.style.display = 'none';
-      if (this.videoLoop) {
-        this.videoEl.play().catch(() => {});
-      }
+  private loadImageSource(src: string): void {
+    const seq = ++this.imageLoadSeq;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      if (!this.mounted || seq !== this.imageLoadSeq) return;
+      this.activeImage = img;
+      this.uploadWebGLTexture(img);
       this.emitStatus();
-      return;
-    }
-
-    if (isImage) {
-      this.clearVideoLayer();
-      this.showCanvasLayer();
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.onload = () => {
-        this.customImage = img;
-        this.uploadWebGLTexture(img);
-        this.emitStatus();
-        if (this.prefersReducedMotion) this.renderStatic();
-      };
-      img.src = url;
-    }
+      if (this.prefersReducedMotion) this.renderStatic();
+    };
+    img.src = src;
   }
 
-  public resetMedia(): void {
-    this.clearVideoLayer();
-    this.clearImageTexture();
-    this.revokeObjectUrl();
-    this.showCanvasLayer();
-    this.emitStatus();
-    if (this.prefersReducedMotion) this.renderStatic();
-  }
-
-  private revokeObjectUrl(): void {
-    if (this.activeObjectUrl) {
-      URL.revokeObjectURL(this.activeObjectUrl);
-      this.activeObjectUrl = null;
-    }
-  }
-
-  private clearVideoLayer(): void {
-    if (this.videoEl) {
-      this.videoEl.pause();
-      this.videoEl.removeAttribute('src');
-      this.videoEl.load();
-      this.videoEl.style.display = 'none';
-    }
-    this.usingVideo = false;
-  }
-
-  private clearImageTexture(): void {
-    this.customImage = null;
-    if (this.gl && this.customTex) {
-      this.gl.deleteTexture(this.customTex);
-      this.customTex = null;
-    }
-    this.texW = 1;
-    this.texH = 1;
+  private loadDefaultStageImage(): void {
+    this.loadImageSource(DEFAULT_STAGE_IMAGE_URL);
   }
 
   private showCanvasLayer(): void {
@@ -537,22 +451,23 @@ export class StageEngine {
 
   public mount(
     webglCanvas: HTMLCanvasElement,
-    fallbackCanvas: HTMLCanvasElement,
-    videoEl: HTMLVideoElement
+    fallbackCanvas: HTMLCanvasElement
   ): () => void {
     if (this.mounted) return () => {};
     this.mounted = true;
     this.webglCanvas = webglCanvas;
     this.fallbackCanvas = fallbackCanvas;
-    this.videoEl = videoEl;
 
     const motionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)');
     this.prefersReducedMotion = motionQuery?.matches ?? false;
 
     if (!this.initWebGL(webglCanvas)) {
       this.initFallback(fallbackCanvas);
-    } else if (this.customImage) {
-      this.uploadWebGLTexture(this.customImage);
+    } else if (this.activeImage) {
+      this.uploadWebGLTexture(this.activeImage);
+    }
+    if (!this.activeImage) {
+      this.loadDefaultStageImage();
     }
     this.fpsFrames = 0;
     this.fpsTimeSum = 0;
@@ -574,22 +489,6 @@ export class StageEngine {
 
     const onScroll = () => this.syncScrollMetrics();
     const onResize = () => this.resize();
-    const onDragOver = (e: DragEvent) => {
-      if (e.dataTransfer?.types?.includes('Files')) {
-        e.preventDefault();
-      }
-    };
-    const onDrop = (e: DragEvent) => {
-      const file = e.dataTransfer?.files?.[0];
-      if (!file) return;
-      const isMedia =
-        (file.type && (file.type.startsWith('image/') || file.type.startsWith('video/'))) ||
-        /\.(png|jpe?g|webp|gif|avif|mp4|webm)$/i.test(file.name);
-      if (isMedia) {
-        e.preventDefault();
-        this.enableMediaFile(file);
-      }
-    };
 
     const onVisibility = () => {
       if (!document.hidden && !this.prefersReducedMotion && !this.rafId) {
@@ -625,8 +524,6 @@ export class StageEngine {
     window.addEventListener('touchmove', onTouchMove, { passive: true });
     window.addEventListener('scroll', onScroll, { passive: true });
     window.addEventListener('resize', onResize, { passive: true });
-    window.addEventListener('dragover', onDragOver);
-    window.addEventListener('drop', onDrop);
     document.addEventListener('visibilitychange', onVisibility);
     motionQuery?.addEventListener?.('change', onMotionChange);
 
@@ -635,8 +532,6 @@ export class StageEngine {
       () => window.removeEventListener('touchmove', onTouchMove),
       () => window.removeEventListener('scroll', onScroll),
       () => window.removeEventListener('resize', onResize),
-      () => window.removeEventListener('dragover', onDragOver),
-      () => window.removeEventListener('drop', onDrop),
       () => document.removeEventListener('visibilitychange', onVisibility),
       () => motionQuery?.removeEventListener?.('change', onMotionChange),
       () => resizeObs?.disconnect()
@@ -828,17 +723,18 @@ export class StageEngine {
     }
   }
 
-  private updateHudDom(camY: number, camZ: number): void {
+  private updateHudDom(): void {
     const { frameCounter, scrubberFill, scrubberTrack, scrollBtn, scrollBtnText } = this.hudRefs;
+    const pctNum = Math.round(this.currentProgress * 100);
     if (frameCounter) {
-      frameCounter.textContent = `${this.activeQuality.toUpperCase()} // Z ${camZ >= 0 ? '+' : ''}${camZ.toFixed(1)}m · Y +${camY.toFixed(1)}m`;
+      frameCounter.textContent = `${this.activeQuality.toUpperCase()} · ${pctNum}%`;
     }
     const pct = (this.currentProgress * 100).toFixed(1);
     if (scrubberFill) {
       scrubberFill.style.width = `${pct}%`;
     }
     if (scrubberTrack) {
-      scrubberTrack.setAttribute('aria-valuenow', String(Math.round(this.currentProgress * 100)));
+      scrubberTrack.setAttribute('aria-valuenow', String(pctNum));
     }
     const atBottom = this.currentProgress > 0.88;
     if (scrollBtn) {
@@ -850,23 +746,11 @@ export class StageEngine {
   }
 
   private renderStatic(): void {
-    const camZ = 26 - this.currentProgress * 6.5;
-    const camY = 3.6 - this.mouseY * 0.42;
-    this.updateHudDom(camY, camZ);
+    this.updateHudDom();
     this.drawFrame(0, 0);
   }
 
   private drawFrame(tSec: number, dtScale: number): void {
-    if (this.usingVideo && this.videoEl) {
-      if (!this.videoLoop && this.videoEl.duration) {
-        const tt = this.currentProgress * this.videoEl.duration;
-        if (Math.abs(this.videoEl.currentTime - tt) > 0.02) {
-          this.videoEl.currentTime = tt;
-        }
-      }
-      return;
-    }
-
     if (this.backend === 'webgl' && this.gl && this.stageProg && this.particleProg) {
       this.drawWebGL(tSec);
     } else if (this.fallbackCtx) {
@@ -934,8 +818,8 @@ export class StageEngine {
     ctx.fillStyle = '#05030b';
     ctx.fillRect(0, 0, w, h);
 
-    if (this.customImage && this.customImage.complete && this.customImage.naturalWidth) {
-      const img = this.customImage;
+    if (this.activeImage && this.activeImage.complete && this.activeImage.naturalWidth) {
+      const img = this.activeImage;
       const aspect = img.naturalWidth / img.naturalHeight;
       let dw = w * 1.08;
       let dh = dw / aspect;
@@ -945,16 +829,13 @@ export class StageEngine {
       }
       const dx = (w - dw) * 0.5 - this.mouseX * 18;
       const dy = (h - dh) * 0.5 - this.mouseY * 12;
-      ctx.globalAlpha = Math.max(0.38, 1 - this.currentProgress * 0.55);
+      ctx.globalAlpha = Math.max(0.45, 1 - this.currentProgress * 0.45);
       ctx.drawImage(img, dx, dy, dw, dh);
       ctx.globalAlpha = 1;
     } else {
-      const gx = w * (0.5 - this.mouseX * 0.06);
-      const gy = h * (0.5 - this.mouseY * 0.04 - this.currentProgress * 0.12);
-      const grad = ctx.createRadialGradient(gx, gy, 0, gx, gy, Math.max(w, h) * 0.72);
-      grad.addColorStop(0, `rgba(${this.theme.rgbTuple}, 0.32)`);
-      grad.addColorStop(0.45, `rgba(${this.theme.rgbTuple}, 0.1)`);
-      grad.addColorStop(1, 'rgba(5, 3, 11, 0)');
+      const grad = ctx.createLinearGradient(0, 0, 0, h);
+      grad.addColorStop(0, '#070618');
+      grad.addColorStop(1, '#04030b');
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, w, h);
     }
@@ -979,7 +860,7 @@ export class StageEngine {
   }
 
   private stepWatchdog(rawDt: number, now: number): void {
-    if (this.qualityPref !== 'auto' || now < this.warmupUntil || this.usingVideo || this.activeQuality === 'eco') {
+    if (this.qualityPref !== 'auto' || now < this.warmupUntil || this.activeQuality === 'eco') {
       return;
     }
     this.fpsFrames++;
@@ -1019,9 +900,7 @@ export class StageEngine {
     this.currentProgress += (this.targetProgress - this.currentProgress) * smooth;
 
     const tSec = now * 0.001;
-    const camZ = 26 - this.currentProgress * 6.5;
-    const camY = 3.6 - this.mouseY * 0.42 + Math.cos(tSec * 0.35) * 0.1;
-    this.updateHudDom(camY, camZ);
+    this.updateHudDom();
     this.drawFrame(tSec, dt * 60);
 
     this.rafId = window.requestAnimationFrame(this.tick);
@@ -1035,8 +914,6 @@ export class StageEngine {
     }
     this.cleanupFns.forEach((fn) => fn());
     this.cleanupFns = [];
-    this.clearVideoLayer();
-    this.revokeObjectUrl();
 
     if (this.gl) {
       if (this.customTex) this.gl.deleteTexture(this.customTex);

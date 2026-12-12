@@ -134,7 +134,11 @@ export const StorefrontFooter: React.FC<{
                     </div>
                     <div className="summary-row">
                       <span className="label">Website</span>
-                      <span className="val mono-code">https://montage-corporation.vercel.app</span>
+                      <span className="val mono-code">
+                        {typeof window !== 'undefined' && window.location.origin
+                          ? window.location.origin
+                          : 'https://montage-corporation.vercel.app'}
+                      </span>
                     </div>
                     <div className="summary-row">
                       <span className="label">Support Hours</span>
@@ -142,8 +146,8 @@ export const StorefrontFooter: React.FC<{
                     </div>
                   </div>
                   <p>
-                    For payment inquiries, include your Order ID (<code>MC_ORD_...</code> or <code>MC_DEP_...</code>)
-                    and checkout email address so we can assist immediately.
+                    For order inquiries, include your Order ID (<code>MC_ORD_...</code>) and checkout email
+                    address so we can assist right away.
                   </p>
                 </>
               )}
@@ -188,8 +192,9 @@ export const StorefrontFooter: React.FC<{
                       device HWID verification status, and payment transaction reference IDs.
                     </li>
                     <li>
-                      <strong>Payment Security:</strong> Card numbers, UPI credentials, and bank details are handled
-                      strictly by our integrated payment provider and are never stored on our servers.
+                      <strong>Account &amp; Wallet Security:</strong> Passwords are stored using salted cryptographic
+                      hashes, sessions expire automatically, and wallet transactions are processed via internal credit
+                      ledgers without collecting card or bank credentials on this site.
                     </li>
                     <li>
                       <strong>No Third-Party Sharing:</strong> Customer emails and order logs are never sold or shared
@@ -206,27 +211,26 @@ export const StorefrontFooter: React.FC<{
               {activePolicy === 'refund' && (
                 <>
                   <p>
-                    Because license keys are irreversible digital credentials provisioned automatically upon payment
-                    confirmation, please review eligibility carefully before completing checkout.
+                    Because license keys are irreversible digital credentials provisioned automatically upon wallet
+                    checkout, please review your plan selection carefully before completing a purchase.
                   </p>
                   <ul>
                     <li>
-                      <strong>Cancelled Checkouts:</strong> Closing or cancelling a checkout modal before payment
-                      completion cancels the pending request with zero charge.
+                      <strong>Unconfirmed Checkouts:</strong> Closing a checkout dialog before submitting deducts zero
+                      wallet credits.
                     </li>
                     <li>
-                      <strong>Payment Captured Without Key Delivery:</strong> If payment was debited and fulfillment did
-                      not appear right away, open <strong>My Orders</strong> or contact support with your payment reference
-                      ID for instant issuance or reversal.
+                      <strong>Failed Key Provisioning:</strong> If an upstream supplier issue prevents key generation
+                      during checkout, the reserved amount is automatically reversed back to your account wallet
+                      balance.
                     </li>
                     <li>
-                      <strong>Refund Eligibility:</strong> Full refunds are issued if a verified payment fails key
-                      delivery (e.g., out-of-stock upstream failure) or if a duplicate payment occurred. Approved refunds
-                      are returned to the original payment method within <strong>5–7 business days</strong>.
+                      <strong>Order Assistance:</strong> If a completed order key is missing in{' '}
+                      <strong>My Orders</strong>, contact support with your Order ID and email address.
                     </li>
                     <li>
-                      <strong>Non-Refundable Cases:</strong> Valid, activated license keys that have already been bound
-                      to a device or consumed cannot be refunded once issued.
+                      <strong>Non-Refundable Cases:</strong> Valid license keys that have already been generated and
+                      delivered cannot be refunded once issued.
                     </li>
                   </ul>
                 </>

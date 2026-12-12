@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { roundMoney, type BuyerOrderRecord } from '../../_lib/portalConfig.js';
+import { isUnlimitedStock, roundMoney, type BuyerOrderRecord } from '../../_lib/portalConfig.js';
 import { enforceRateLimit } from '../../_lib/rateLimit.js';
 import {
   errorResponse,
@@ -194,22 +194,41 @@ export async function POST(request: Request): Promise<Response> {
 
       const [products, system] = await Promise.all([loadProducts(), loadSystemConfig()]);
 
-      const prod = products.find(
+      let prod = products.find(
         (p) =>
           p.status === 'ACTIVE' &&
           (p.id.toLowerCase() === productId.toLowerCase() || p.name.toLowerCase() === productId.toLowerCase())
       );
       if (!prod) return errorResponse('Selected product is unavailable.', 404);
 
-      const variant = prod.variants.find((v) => v.slot.toLowerCase() === planSlot.toLowerCase());
+      let variant = prod.variants.find((v) => v.slot.toLowerCase() === planSlot.toLowerCase());
       if (!variant) return errorResponse('Invalid plan variant selected.', 400);
 
       if (actor.role !== 'owner' && actor.allowedProducts.length > 0 && !actor.allowedProducts.includes(prod.id)) {
         return errorResponse('This product is restricted on your account.', 403);
       }
 
-      if (variant.durationId !== undefined && !variant.isCustom && (variant.stock ?? 0) < 1) {
-        return errorResponse('Selected duration is currently out of stock.', 409);
+      if (
+        variant.durationId !== undefined &&
+        !variant.isCustom &&
+        !isUnlimitedStock(variant.stock) &&
+        (variant.stock ?? 0) < 1
+      ) {
+        const freshProducts = await loadProducts(true);
+        const freshProd = freshProducts.find((p) => p.id === prod?.id);
+        const freshVar = freshProd?.variants.find((v) => v.slot.toLowerCase() === planSlot.toLowerCase());
+        if (freshProd && freshVar) {
+          prod = freshProd;
+          variant = freshVar;
+        }
+        if (
+          variant.durationId !== undefined &&
+          !variant.isCustom &&
+          !isUnlimitedStock(variant.stock) &&
+          (variant.stock ?? 0) < 1
+        ) {
+          return errorResponse('Selected duration is currently out of stock.', 409);
+        }
       }
 
       const orderId = `MC_ORD_${crypto.randomBytes(5).toString('hex').toUpperCase()}`;

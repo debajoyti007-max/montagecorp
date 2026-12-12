@@ -290,6 +290,14 @@ export async function POST(request: Request): Promise<Response> {
       }
       const patch = body.system ?? {};
       const existing = await loadSystemConfig();
+      const nextMinTopup =
+        typeof patch.minTopupUsd === 'number' && Number.isFinite(patch.minTopupUsd) && patch.minTopupUsd >= 1
+          ? Math.min(1000, roundMoney(patch.minTopupUsd))
+          : existing.minTopupUsd ?? 1;
+      const nextMaxTopupRaw =
+        typeof patch.maxTopupUsd === 'number' && Number.isFinite(patch.maxTopupUsd) && patch.maxTopupUsd >= 1
+          ? Math.min(5000, roundMoney(patch.maxTopupUsd))
+          : existing.maxTopupUsd ?? 100;
       const next: SystemConfig = {
         brandName: typeof patch.brandName === 'string' && patch.brandName.trim() ? patch.brandName.trim() : existing.brandName,
         apiBaseUrl: typeof patch.apiBaseUrl === 'string' ? patch.apiBaseUrl.trim() : existing.apiBaseUrl,
@@ -302,7 +310,9 @@ export async function POST(request: Request): Promise<Response> {
             ? patch.allowBuyerSelfHwidReset
             : existing.allowBuyerSelfHwidReset,
         maintenanceMode:
-          typeof patch.maintenanceMode === 'boolean' ? patch.maintenanceMode : existing.maintenanceMode
+          typeof patch.maintenanceMode === 'boolean' ? patch.maintenanceMode : existing.maintenanceMode,
+        minTopupUsd: nextMinTopup,
+        maxTopupUsd: Math.max(nextMinTopup, nextMaxTopupRaw)
       };
 
       await sbFetch('/rest/v1/montage_config?on_conflict=key', {

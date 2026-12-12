@@ -44,12 +44,12 @@ montagecorp/
 | Role | Access Scope | Wallet Credits | Product & Price Controls |
 |---|---|---|---|
 | **Owner (`owner`)** | Full platform control, supplier API & system settings, live supplier wallet view | Manual wallet adjustment (`Add` / `Set`) for resellers & buyers | Uncapped (`$0` internal wallet mints); manages catalog, markups, and all accounts |
-| **Reseller (`reseller`)** | Bulk Key Generator (`1–20` keys), Key History, API Key access, Sub-Sellers, Shop Bot | Owner adjustments + sub-seller opening balances (`initialBalanceUsd`) | Per-account discount (`0–90%`), product allowlist, granular permission toggles |
-| **Buyer (`buyer`)** | Public Showcase & Pop-up checkout, Wallet & Credits (`buyer-wallet`), My Orders, Key Verification & HWID Reset | Owner manual credit allocation (`1:1` credit spending) | Individual permissions (`addBalance`, `generateKeys` for `WALLET` checkout, `deviceReset`), optional VIP discount & `allowedProducts` |
+| **Reseller (`reseller`)** | Bulk Key Generator (`1–20` keys), My Keys, Transactions, Sub-Sellers, Wallet | Owner adjustments + sub-seller opening balances (`initialBalanceUsd`) | Per-account discount (`0–90%`), product allowlist, granular permission toggles |
+| **Buyer (`buyer`)** | Public Storefront & pop-up checkout, Wallet (`buyer-wallet`), My Orders, Key Verification & HWID Reset | Owner manual credit allocation (`1:1` credit spending) | Individual permissions (`addBalance`, `generateKeys` for `WALLET` checkout, `deviceReset`), optional VIP discount & `allowedProducts` |
 
-### Checkout Flow (Wallet Credits + Payment Gateway Slot)
+### Checkout Flow (Wallet Credits)
 - **Wallet Credits (`WALLET`):** Signed-in buyers, resellers, and owners spend pre-loaded wallet credits for instant automated license delivery via the Two-Phase Mint Saga (`rpc_montage_reserve_mint` -> upstream supplier -> `rpc_montage_finalize_mint` or `rpc_montage_refund_mint` on upstream failure).
-- **External Payment Gateway:** Previous Razorpay integration has been completely removed so another payment gateway can be connected cleanly via `POST /api/deposits` and `POST /api/buyer/public`.
+- **Owner-Managed Credit Allocation:** Accounts receive wallet balance via Owner adjustments (`AdminAccountsView`). Self-service online deposit endpoints remain disabled (`503`) until a live payment provider is configured.
 
 ---
 
@@ -99,20 +99,9 @@ npm test
 
 ---
 
-## Reseller Developer API (`/api/v1`)
+## License Verification API (`/api/v1`)
 
-Accounts with `apiAccess` enabled receive a per-account Bearer key (`MC_LIVE_...`) visible in **API Access**.
-
-### Mint Keys (`POST /api/v1/generate_key.php`)
-
-```bash
-curl -s -X POST "https://montage-corporation.vercel.app/api/v1/generate_key.php" \
-  -H "Authorization: Bearer <API_KEY>" \
-  -H "Content-Type: application/json" \
-  -d '{"duration_id": 0, "quantity": 1, "idempotency_key": "order-123"}'
-```
-
-### Verify Key & Bind HWID (`POST /api/v1/verify_key`)
+External key-minting API routes (`/api/v1/generate_key`, `/api/v1/catalog`) are disabled (`403`) by default to prevent credential/credit misuse unless `ENABLE_EXTERNAL_V1_API=1` is explicitly configured in the server environment. Client software license & HWID verification runs via `POST /api/v1/verify_key`:
 
 ```bash
 curl -s -X POST "https://montage-corporation.vercel.app/api/v1/verify_key" \

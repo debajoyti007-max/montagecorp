@@ -22,7 +22,14 @@ export interface ProductVariant {
   supplierPriceUsd?: number;
   durationId?: number;
   stock?: number;
+  inStock?: boolean;
   isCustom?: boolean;
+}
+
+export const UNLIMITED_STOCK_THRESHOLD = 999_000;
+
+export function isUnlimitedStock(stock: number | undefined): boolean {
+  return typeof stock === 'number' && Number.isFinite(stock) && stock >= UNLIMITED_STOCK_THRESHOLD;
 }
 
 export interface ProductItem {
@@ -77,6 +84,8 @@ export interface SystemConfig {
   usdtToInrRate: number;
   allowBuyerSelfHwidReset: boolean;
   maintenanceMode: boolean;
+  minTopupUsd?: number;
+  maxTopupUsd?: number;
 }
 
 export interface BuyerOrderRecord {
@@ -122,18 +131,20 @@ export const DEFAULT_SYSTEM_CONFIG: SystemConfig = {
   apiBaseUrl: '',
   usdtToInrRate: 90,
   allowBuyerSelfHwidReset: true,
-  maintenanceMode: false
+  maintenanceMode: false,
+  minTopupUsd: 1,
+  maxTopupUsd: 100
 };
 
 export const DEFAULT_SHOP_BOT: ShopBotConfig = {
-  botUsername: '@MontageShopBot',
+  botUsername: '',
   botToken: '',
   enabled: false,
-  notifyOnKeyMint: true,
-  notifyOnDeposit: true,
-  notifyOnLowBalance: true,
-  lowBalanceThresholdUsd: 2,
-  welcomeMessage: 'Welcome to Montage Corporation automated fulfillment.'
+  notifyOnKeyMint: false,
+  notifyOnDeposit: false,
+  notifyOnLowBalance: false,
+  lowBalanceThresholdUsd: 0,
+  welcomeMessage: ''
 };
 
 export const DEFAULT_SELLER_PERMISSIONS: AccountPermissions = {

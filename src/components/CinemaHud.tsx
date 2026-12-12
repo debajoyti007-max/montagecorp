@@ -1,7 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { THEME_PRESETS } from '../data/constants.ts';
 import type { ThemeId } from '../types/portal.ts';
-import type { StageEngine, StageStatusSnapshot } from '../utils/stageEngine.ts';
+import type { StageEngine } from '../utils/stageEngine.ts';
 
 interface CinemaHudProps {
   engine: StageEngine;
@@ -10,16 +10,12 @@ interface CinemaHudProps {
 }
 
 export const CinemaHud: React.FC<CinemaHudProps> = ({ engine, activeTheme, onSelectTheme }) => {
-  const [status, setStatus] = useState<StageStatusSnapshot>(() => engine.getSnapshot());
   const frameCounterRef = useRef<HTMLSpanElement | null>(null);
   const scrubberTrackRef = useRef<HTMLDivElement | null>(null);
   const scrubberFillRef = useRef<HTMLDivElement | null>(null);
   const scrollBtnRef = useRef<HTMLButtonElement | null>(null);
   const scrollBtnTextRef = useRef<HTMLSpanElement | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const draggingRef = useRef(false);
-
-  useEffect(() => engine.subscribe(setStatus), [engine]);
 
   useEffect(() => {
     engine.registerHudRefs({
@@ -77,8 +73,6 @@ export const CinemaHud: React.FC<CinemaHudProps> = ({ engine, activeTheme, onSel
     }
   };
 
-  const hasCustomMedia = status.usingVideo || status.hasCustomImage;
-
   return (
     <div className="cinema-hud" role="region" aria-label="Stage Controls">
       <div className="hud-left">
@@ -92,7 +86,7 @@ export const CinemaHud: React.FC<CinemaHudProps> = ({ engine, activeTheme, onSel
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={0}
-          title="Drag or click to scrub page"
+          title="Drag or click to scroll page"
           onPointerDown={(e) => {
             e.preventDefault();
             draggingRef.current = true;
@@ -124,48 +118,6 @@ export const CinemaHud: React.FC<CinemaHudProps> = ({ engine, activeTheme, onSel
       </div>
 
       <div className="hud-right">
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="image/*,video/mp4,video/webm"
-          hidden
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            if (file) engine.enableMediaFile(file);
-            e.target.value = '';
-          }}
-        />
-        <button
-          type="button"
-          className="hud-btn"
-          title="Load custom image or .MP4 / .WebM backdrop"
-          onClick={() => fileInputRef.current?.click()}
-        >
-          <span>Media</span>
-        </button>
-
-        {status.usingVideo && (
-          <button
-            type="button"
-            className="hud-btn"
-            title={status.videoLoop ? 'Switch to scroll-scrubbed video' : 'Switch to looping video'}
-            onClick={() => engine.toggleVideoLoop()}
-          >
-            <span>{status.videoLoop ? 'Loop' : 'Scrub'}</span>
-          </button>
-        )}
-
-        {hasCustomMedia && (
-          <button
-            type="button"
-            className="hud-btn"
-            title="Restore procedural 3D stage"
-            onClick={() => engine.resetMedia()}
-          >
-            <span>Reset</span>
-          </button>
-        )}
-
         <button
           ref={scrollBtnRef}
           type="button"

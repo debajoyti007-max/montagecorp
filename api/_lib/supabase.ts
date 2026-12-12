@@ -3,6 +3,7 @@ import { cachedFetch, invalidateCacheKey } from './cache.js';
 import {
   DEFAULT_SHOP_BOT,
   DEFAULT_SYSTEM_CONFIG,
+  isUnlimitedStock,
   mapPermissionsFromDb,
   normalizePlatform,
   normalizeProductVariants,
@@ -16,7 +17,7 @@ import {
   type ShopBotConfig,
   type SystemConfig
 } from './portalConfig.js';
-import { callSupplierGenerateKey } from './supplier.js';
+import { applyLivePostMintStockUpdate, callSupplierGenerateKey, overlayLiveSupplierStocks } from './supplier.js';
 
 export interface DbAccountRow {
   id: string;
@@ -342,23 +343,6 @@ export async function resolveApiKeyAccount(apiKey: string): Promise<SessionActor
   return mapAccountToActor(acc, '');
 }
 
-export async function rotateApiKeyForUser(username: string): Promise<string> {
-  const plain = `MC_LIVE_${crypto.randomBytes(16).toString('hex')}`;
-  await sbFetch(
-    `/rest/v1/montage_accounts?username=eq.${encodeURIComponent(username.toLowerCase())}`,
-    {
-      method: 'PATCH',
-      headers: { Prefer: 'return=minimal' },
-      body: JSON.stringify({
-        api_key_hash: hashToken(plain),
-        api_key_enc: encryptApiToken(plain),
-        updated_at: new Date().toISOString()
-      })
-    }
-  );
-  return plain;
-}
-
 export function invalidateProductsCache(): void {
   invalidateCacheKey('products');
 }
@@ -368,7 +352,7 @@ export function invalidateConfigCache(): void {
 }
 
 export async function loadProducts(bypassCache = false): Promise<ProductItem[]> {
-  return cachedFetch(
+  const dbProducts = await cachedFetch<ProductItem[]>(
     'products',
     45_000,
     async () => {
@@ -381,14 +365,15 @@ export async function loadProducts(bypassCache = false): Promise<ProductItem[]> 
         platform: normalizePlatform(r.platform),
         version: r.version || '1.0.0',
         downloadUrl: r.download_url || '',
-        status: r.status === 'MAINTENANCE' || r.status === 'INACTIVE' ? r.status : 'ACTIVE',
+        status: (r.status === 'MAINTENANCE' || r.status === 'INACTIVE' ? r.status : 'ACTIVE') as ProductItem['status'],
         supplierProductId: typeof r.supplier_product_id === 'number' ? r.supplier_product_id : null,
-        source: r.source === 'manual' ? 'manual' : 'supplier',
+        source: (r.source === 'manual' ? 'manual' : 'supplier') as ProductItem['source'],
         variants: normalizeProductVariants(r.variants)
       }));
     },
     bypassCache
   );
+  return overlayLiveSupplierStocks(dbProducts, bypassCache);
 }
 
 export async function loadConfigMap(bypassCache = false): Promise<Record<string, Record<string, unknown>>> {
@@ -417,6 +402,14 @@ export async function loadSystemConfig(bypassCache = false): Promise<SystemConfi
   if (!stored) {
     return { ...DEFAULT_SYSTEM_CONFIG };
   }
+  const minTopupUsd =
+    typeof stored.minTopupUsd === 'number' && Number.isFinite(stored.minTopupUsd) && stored.minTopupUsd >= 1
+      ? Math.min(1000, roundMoney(stored.minTopupUsd))
+      : DEFAULT_SYSTEM_CONFIG.minTopupUsd ?? 1;
+  const maxTopupUsdRaw =
+    typeof stored.maxTopupUsd === 'number' && Number.isFinite(stored.maxTopupUsd) && stored.maxTopupUsd >= 1
+      ? Math.min(5000, roundMoney(stored.maxTopupUsd))
+      : DEFAULT_SYSTEM_CONFIG.maxTopupUsd ?? 100;
   return {
     brandName:
       typeof stored.brandName === 'string' && stored.brandName.trim()
@@ -432,7 +425,9 @@ export async function loadSystemConfig(bypassCache = false): Promise<SystemConfi
         ? stored.allowBuyerSelfHwidReset
         : DEFAULT_SYSTEM_CONFIG.allowBuyerSelfHwidReset,
     maintenanceMode:
-      typeof stored.maintenanceMode === 'boolean' ? stored.maintenanceMode : DEFAULT_SYSTEM_CONFIG.maintenanceMode
+      typeof stored.maintenanceMode === 'boolean' ? stored.maintenanceMode : DEFAULT_SYSTEM_CONFIG.maintenanceMode,
+    minTopupUsd,
+    maxTopupUsd: Math.max(minTopupUsd, maxTopupUsdRaw)
   };
 }
 
@@ -609,12 +604,36 @@ export async function mintLicenseKeys(params: {
   if (
     isSupplierBacked &&
     !selectedVariant.isCustom &&
+    !isUnlimitedStock(selectedVariant.stock) &&
     selectedVariant.stock !== undefined &&
     selectedVariant.stock < qty
   ) {
-    throw new Error(
-      `Insufficient supplier stock for ${selectedProduct.name} (${selectedVariant.slot}): requested ${qty}, available ${selectedVariant.stock}.`
+    // Re-check live supplier catalog once before rejecting on stale cached stock
+    const requestedDurId = selectedVariant.durationId;
+    const requestedSlot = selectedVariant.slot.toLowerCase();
+    const freshProducts = await loadProducts(true);
+    const freshProd = freshProducts.find((p) => p.id === selectedProduct.id);
+    const freshVar = freshProd?.variants.find(
+      (v) =>
+        (typeof requestedDurId === 'number' && v.durationId === requestedDurId) ||
+        v.slot.toLowerCase() === requestedSlot
     );
+    if (freshVar) {
+      selectedVariant = freshVar;
+    }
+    if (
+      !selectedVariant.isCustom &&
+      !isUnlimitedStock(selectedVariant.stock) &&
+      selectedVariant.stock !== undefined &&
+      selectedVariant.stock < qty
+    ) {
+      if (actor.role === 'buyer') {
+        throw new Error(`${selectedProduct.name} (${selectedVariant.slot}) is currently out of stock.`);
+      }
+      throw new Error(
+        `Insufficient supplier stock for ${selectedProduct.name} (${selectedVariant.slot}): requested ${qty}, available ${selectedVariant.stock}.`
+      );
+    }
   }
 
   const cleanIdem = typeof params.idempotencyKey === 'string' ? params.idempotencyKey.trim() : '';
@@ -674,6 +693,7 @@ export async function mintLicenseKeys(params: {
         idempotencyKey: supIdemKey
       });
       issuedKeys = upstream.keys;
+      void applyLivePostMintStockUpdate(selectedProduct.id, selectedVariant.durationId, selectedVariant.slot, qty);
     } catch (err) {
       const reason = err instanceof Error ? err.message : 'Upstream supplier error.';
       await sbRpc('rpc_montage_refund_mint', {

@@ -2,6 +2,7 @@ import {
   DEFAULT_SHOP_BOT,
   DEPOSIT_TIERS
 } from '../../_lib/portalConfig.js';
+import { getPaymentGatewayStatus } from '../../_lib/paymentGateway.js';
 import { stripSupplierMarginsForPublic } from '../../_lib/supplier.js';
 import {
   getOriginFromRequest,
@@ -42,6 +43,7 @@ export async function buildPublicPortalPayload(origin: string, bypassCache = fal
       buyerOrders: [],
       shopBot: { ...DEFAULT_SHOP_BOT },
       system: hydratedSystem,
+      paymentGateway: getPaymentGatewayStatus(),
       depositTiers: DEPOSIT_TIERS
     }
   };

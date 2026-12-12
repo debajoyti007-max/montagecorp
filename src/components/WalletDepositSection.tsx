@@ -1,29 +1,30 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { computeDepositPayableInr } from '../data/constants.ts';
-import type { DepositRecord, DepositTier, SystemConfig } from '../types/portal.ts';
-import { CheckIcon, LockIcon, WalletIcon } from './Icons.tsx';
+import type { DepositRecord, PaymentGatewayStatus, SystemConfig } from '../types/portal.ts';
+import { WalletIcon } from './Icons.tsx';
 
 interface WalletDepositSectionProps {
   title: string;
   balanceUsd?: number;
-  tiers: DepositTier[];
+  username?: string;
   system: SystemConfig;
+  paymentGateway?: PaymentGatewayStatus;
   deposits: DepositRecord[];
 }
 
 export const WalletDepositSection: React.FC<WalletDepositSectionProps> = ({
   title,
-  balanceUsd,
-  tiers,
+  balanceUsd = 0,
+  username,
   system,
+  paymentGateway,
   deposits
 }) => {
-  const [selectedTierId, setSelectedTierId] = useState(tiers[0]?.id ?? '');
-
-  const selectedTier = tiers.find((t) => t.id === selectedTierId) ?? tiers[0];
-  if (!selectedTier) return null;
-
-  const payableInr = computeDepositPayableInr(selectedTier.payUsd, system.usdtToInrRate);
+  const balanceInr = computeDepositPayableInr(balanceUsd, system.usdtToInrRate);
+  const minUsd = system.minTopupUsd ?? 1;
+  const maxUsd = system.maxTopupUsd ?? 100;
+  const minInr = computeDepositPayableInr(minUsd, system.usdtToInrRate);
+  const maxInr = computeDepositPayableInr(maxUsd, system.usdtToInrRate);
 
   return (
     <div className="narrow-shell">
@@ -33,90 +34,51 @@ export const WalletDepositSection: React.FC<WalletDepositSectionProps> = ({
           <span>{title}</span>
         </h1>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-          {balanceUsd !== undefined && (
-            <div className="rate-pill tabular">
-              <span>Balance:</span>
-              <span className="inr">${balanceUsd.toFixed(2)}</span>
-            </div>
-          )}
+          <div className="rate-pill tabular">
+            <span>Balance:</span>
+            <span className="inr">${balanceUsd.toFixed(2)}</span>
+          </div>
           <div className="rate-pill tabular">
             <span className="dot" />
-            <span>1 USDT = </span>
+            <span>1 USD = </span>
             <span className="inr">₹{system.usdtToInrRate}</span>
           </div>
         </div>
       </div>
 
       <div className="cyber-frame" style={{ marginBottom: 16 }}>
-        <div className="field-label" style={{ color: 'var(--ink)', textTransform: 'none', fontSize: 13, fontWeight: 600 }}>
-          Credit Packages (1:1 Wallet Value)
-        </div>
-
-        <div className="tier-grid">
-          {tiers.map((tier) => {
-            const selected = tier.id === selectedTier.id;
-            return (
-              <button
-                key={tier.id}
-                type="button"
-                className={`tier-card ${selected ? 'is-selected' : ''}`}
-                onClick={() => setSelectedTierId(tier.id)}
-              >
-                <div className="tier-top">
-                  <span className="bonus-badge">{tier.bonusBadge}</span>
-                  {selected && (
-                    <span className="check-circle"><CheckIcon size={10} /></span>
-                  )}
-                </div>
-                <div className="tier-values tabular">
-                  <span>Pay ${tier.payUsd}</span>
-                  <span style={{ color: 'var(--ink-dim)' }}>→</span>
-                  <span className="tier-get">Get ${tier.creditUsd}</span>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="summary-box">
+        <div className="summary-box" style={{ marginBottom: 12 }}>
           <div className="summary-row">
-            <span className="label">Gateway Status</span>
-            <span className="val" style={{ color: 'var(--amber)' }}>Pending Payment Gateway Setup</span>
-          </div>
-          <div className="summary-row">
-            <span className="label">Wallet Credit</span>
-            <span className="val cyan tabular">+${selectedTier.creditUsd.toFixed(2)}</span>
+            <span className="label">Available Credits</span>
+            <span className="val cyan tabular">${balanceUsd.toFixed(2)} USD</span>
           </div>
           <div className="summary-row">
             <span className="label">Reference Value (INR)</span>
-            <span className="val amber tabular">₹{payableInr.toFixed(2)}</span>
+            <span className="val amber tabular">₹{balanceInr.toFixed(2)}</span>
+          </div>
+          <div className="summary-row">
+            <span className="label">Credit Limit per Top-Up</span>
+            <span className="val tabular">
+              ${minUsd.toFixed(0)} – ${maxUsd.toFixed(0)} (₹{minInr.toFixed(0)} – ₹{maxInr.toFixed(0)})
+            </span>
+          </div>
+          <div className="summary-row">
+            <span className="label">UPI / Online Gateway</span>
+            <span className="val" style={{ color: paymentGateway?.configured ? '#49e6a8' : 'var(--amber)' }}>
+              {paymentGateway?.configured ? paymentGateway.label : 'Awaiting Gateway Integration'}
+            </span>
           </div>
         </div>
 
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 10,
-            padding: '10px 12px',
-            borderRadius: 10,
-            background: 'rgba(245, 158, 11, 0.08)',
-            border: '1px solid rgba(245, 158, 11, 0.3)',
-            fontSize: 12.5,
-            color: '#fcd34d'
-          }}
-        >
-          <LockIcon size={14} />
-          <span>
-            Online top-ups are paused until your new payment gateway is connected. Contact the Owner to add wallet credits directly.
-          </span>
-        </div>
+        <p style={{ margin: 0, fontSize: 12.5, color: 'var(--ink-muted)', lineHeight: 1.55 }}>
+          Wallet credits are finite prepaid credits for{username ? ` @${username}` : ' this account'}. Right now credits are added directly by the Owner. Once your PhonePe / UPI merchant gateway is connected, instant INR-to-Wallet top-ups will unlock here automatically.
+        </p>
       </div>
 
       <div className="cyber-frame">
         <div className="page-split-head" style={{ marginBottom: 12 }}>
-          <strong style={{ fontSize: 14 }}>Recent Credit Deposits</strong>
-          <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>Ledger History</span>
+          <strong style={{ fontSize: 14 }}>Credit History</strong>
+          <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>{deposits.length} record{deposits.length === 1 ? '' : 's'}</span>
         </div>
 
         {deposits.length === 0 ? (

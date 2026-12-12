@@ -5,7 +5,7 @@ import { DrawerMenu } from './components/DrawerMenu.tsx';
 import { StageBackground } from './components/StageBackground.tsx';
 import { StorefrontFooter } from './components/StorefrontFooter.tsx';
 import { TopBar } from './components/TopBar.tsx';
-import { BUYER_DEPOSIT_TIERS, defaultPageForRole, DEPOSIT_TIERS, THEME_PRESETS } from './data/constants.ts';
+import { defaultPageForRole, DEPOSIT_TIERS, THEME_PRESETS } from './data/constants.ts';
 import { BuyerOrdersView, BuyerStoreView, BuyerVerifyView, BuyerWalletView } from './pages/BuyerPages.tsx';
 import type { NavPage, PendingPurchaseIntent, PortalBootstrapPayload, PortalRole, QualityPreference, ThemeId } from './types/portal.ts';
 import { useCardSpotlight } from './utils/motion.ts';
@@ -23,11 +23,9 @@ const AdminDepositsView = lazy(() => loadAdmin().then((m) => ({ default: m.Admin
 const AdminKeysView = lazy(() => loadAdmin().then((m) => ({ default: m.AdminKeysView })));
 const AdminSettingsView = lazy(() => loadAdmin().then((m) => ({ default: m.AdminSettingsView })));
 const AddBalanceView = lazy(() => loadSeller().then((m) => ({ default: m.AddBalanceView })));
-const ApiAccessView = lazy(() => loadSeller().then((m) => ({ default: m.ApiAccessView })));
 const DashboardView = lazy(() => loadSeller().then((m) => ({ default: m.DashboardView })));
 const KeyGeneratorView = lazy(() => loadSeller().then((m) => ({ default: m.KeyGeneratorView })));
 const KeyHistoryView = lazy(() => loadSeller().then((m) => ({ default: m.KeyHistoryView })));
-const ShopBotView = lazy(() => loadSeller().then((m) => ({ default: m.ShopBotView })));
 const SubSellersView = lazy(() => loadSeller().then((m) => ({ default: m.SubSellersView })));
 const TransactionsView = lazy(() => loadSeller().then((m) => ({ default: m.TransactionsView })));
 
@@ -46,21 +44,23 @@ const EMPTY_BOOTSTRAP: PortalBootstrapPayload = {
   accounts: [],
   buyerOrders: [],
   shopBot: {
-    botUsername: '@MontageShopBot',
+    botUsername: '',
     botToken: '',
     enabled: false,
-    notifyOnKeyMint: true,
-    notifyOnDeposit: true,
-    notifyOnLowBalance: true,
-    lowBalanceThresholdUsd: 2,
+    notifyOnKeyMint: false,
+    notifyOnDeposit: false,
+    notifyOnLowBalance: false,
+    lowBalanceThresholdUsd: 0,
     welcomeMessage: ''
   },
   system: {
     brandName: 'MONTAGE CORPORATION',
     apiBaseUrl: '',
     usdtToInrRate: 90,
-    allowBuyerSelfHwidReset: true,
-    maintenanceMode: false
+    allowBuyerSelfHwidReset: false,
+    maintenanceMode: false,
+    minTopupUsd: 1,
+    maxTopupUsd: 100
   },
   depositTiers: DEPOSIT_TIERS
 };
@@ -232,15 +232,21 @@ export const App: React.FC = () => {
     (page: NavPage) => {
       if (page.startsWith('admin-') && currentUser && currentUser.role === 'owner') {
         setRoleView('owner');
+      } else if (page === 'key-generator') {
+        if (currentUser && currentUser.role !== 'buyer') {
+          setRoleView((prev) => {
+            if (currentUser.role === 'owner' && (prev === 'owner' || prev === 'buyer')) {
+              return 'owner';
+            }
+            return prev === 'owner' ? 'owner' : 'reseller';
+          });
+        }
       } else if (
         page === 'dashboard' ||
         page === 'add-balance' ||
-        page === 'key-generator' ||
         page === 'key-history' ||
         page === 'transactions' ||
-        page === 'sub-sellers' ||
-        page === 'shop-bot' ||
-        page === 'api-access'
+        page === 'sub-sellers'
       ) {
         if (currentUser && currentUser.role !== 'buyer') {
           setRoleView('reseller');
@@ -369,54 +375,196 @@ export const App: React.FC = () => {
             <div key={activePage} className="view-stage-enter">
         {hasSession && currentUser && currentUser.role !== 'buyer' && (
           <div className="portal-switcher-bar" role="navigation" aria-label="Portal Switcher">
-            {currentUser.role === 'owner' && (
-              <button
-                type="button"
-                className={`portal-switch-pill ${effectiveRoleView === 'owner' && activePage !== 'admin-accounts' && activePage !== 'admin-deposits' ? 'is-active' : ''}`}
-                onClick={() => navigatePortal('admin-overview')}
-              >
-                Overview
-              </button>
+            {currentUser.role === 'owner' ? (
+              effectiveRoleView === 'owner' ? (
+                <>
+                  <button
+                    type="button"
+                    className={`portal-switch-pill ${activePage === 'admin-overview' ? 'is-active' : ''}`}
+                    onClick={() => navigatePortal('admin-overview')}
+                  >
+                    Dashboard
+                  </button>
+                  <button
+                    type="button"
+                    className={`portal-switch-pill ${activePage === 'key-generator' ? 'is-active' : ''}`}
+                    onClick={() => navigatePortal('key-generator')}
+                  >
+                    Generate Key
+                  </button>
+                  <button
+                    type="button"
+                    className={`portal-switch-pill ${activePage === 'admin-accounts' ? 'is-active' : ''}`}
+                    onClick={() => navigatePortal('admin-accounts')}
+                  >
+                    Users ({data.accounts.length})
+                  </button>
+                  <button
+                    type="button"
+                    className={`portal-switch-pill ${activePage === 'admin-catalog' ? 'is-active' : ''}`}
+                    onClick={() => navigatePortal('admin-catalog')}
+                  >
+                    Products ({data.products.length})
+                  </button>
+                  <button
+                    type="button"
+                    className={`portal-switch-pill ${activePage === 'admin-deposits' ? 'is-active' : ''}`}
+                    onClick={() => navigatePortal('admin-deposits')}
+                  >
+                    Orders{pendingDeposits + pendingOrders > 0 ? ` (${pendingDeposits + pendingOrders})` : ''}
+                  </button>
+                  <button
+                    type="button"
+                    className={`portal-switch-pill ${activePage === 'admin-keys' ? 'is-active' : ''}`}
+                    onClick={() => navigatePortal('admin-keys')}
+                  >
+                    Licenses
+                  </button>
+                  <button
+                    type="button"
+                    className={`portal-switch-pill ${activePage === 'admin-settings' ? 'is-active' : ''}`}
+                    onClick={() => navigatePortal('admin-settings')}
+                  >
+                    Settings
+                  </button>
+                  <button
+                    type="button"
+                    className="portal-switch-pill"
+                    onClick={() => navigatePortal('dashboard')}
+                  >
+                    Reseller
+                  </button>
+                  <button
+                    type="button"
+                    className="portal-switch-pill"
+                    onClick={() => navigatePortal('buyer-store')}
+                  >
+                    Storefront
+                  </button>
+                </>
+              ) : effectiveRoleView === 'buyer' ? (
+                <>
+                  <button
+                    type="button"
+                    className="portal-switch-pill"
+                    onClick={() => navigatePortal('admin-overview')}
+                  >
+                    &larr; Admin
+                  </button>
+                  <button
+                    type="button"
+                    className={`portal-switch-pill ${activePage === 'buyer-store' ? 'is-active' : ''}`}
+                    onClick={() => navigatePortal('buyer-store')}
+                  >
+                    Storefront
+                  </button>
+                  <button
+                    type="button"
+                    className={`portal-switch-pill ${activePage === 'buyer-wallet' ? 'is-active' : ''}`}
+                    onClick={() => navigatePortal('buyer-wallet')}
+                  >
+                    Wallet
+                  </button>
+                  <button
+                    type="button"
+                    className={`portal-switch-pill ${activePage === 'buyer-orders' ? 'is-active' : ''}`}
+                    onClick={() => navigatePortal('buyer-orders')}
+                  >
+                    Orders ({data.buyerOrders.length})
+                  </button>
+                  <button
+                    type="button"
+                    className={`portal-switch-pill ${activePage === 'buyer-verify' ? 'is-active' : ''}`}
+                    onClick={() => navigatePortal('buyer-verify')}
+                  >
+                    Check Key
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="portal-switch-pill"
+                    onClick={() => navigatePortal('admin-overview')}
+                  >
+                    &larr; Admin
+                  </button>
+                  <button
+                    type="button"
+                    className={`portal-switch-pill ${activePage === 'dashboard' ? 'is-active' : ''}`}
+                    onClick={() => navigatePortal('dashboard')}
+                  >
+                    Dashboard
+                  </button>
+                  <button
+                    type="button"
+                    className={`portal-switch-pill ${activePage === 'key-generator' ? 'is-active' : ''}`}
+                    onClick={() => navigatePortal('key-generator')}
+                  >
+                    Generate Key
+                  </button>
+                  <button
+                    type="button"
+                    className={`portal-switch-pill ${activePage === 'key-history' ? 'is-active' : ''}`}
+                    onClick={() => navigatePortal('key-history')}
+                  >
+                    My Keys
+                  </button>
+                  <button
+                    type="button"
+                    className={`portal-switch-pill ${activePage === 'add-balance' ? 'is-active' : ''}`}
+                    onClick={() => navigatePortal('add-balance')}
+                  >
+                    Wallet
+                  </button>
+                  <button
+                    type="button"
+                    className="portal-switch-pill"
+                    onClick={() => navigatePortal('buyer-store')}
+                  >
+                    Storefront
+                  </button>
+                </>
+              )
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className={`portal-switch-pill ${activePage === 'dashboard' ? 'is-active' : ''}`}
+                  onClick={() => navigatePortal('dashboard')}
+                >
+                  Dashboard
+                </button>
+                <button
+                  type="button"
+                  className={`portal-switch-pill ${activePage === 'key-generator' ? 'is-active' : ''}`}
+                  onClick={() => navigatePortal('key-generator')}
+                >
+                  Generate Key
+                </button>
+                <button
+                  type="button"
+                  className={`portal-switch-pill ${activePage === 'key-history' ? 'is-active' : ''}`}
+                  onClick={() => navigatePortal('key-history')}
+                >
+                  My Keys
+                </button>
+                <button
+                  type="button"
+                  className={`portal-switch-pill ${activePage === 'add-balance' ? 'is-active' : ''}`}
+                  onClick={() => navigatePortal('add-balance')}
+                >
+                  Wallet
+                </button>
+                <button
+                  type="button"
+                  className={`portal-switch-pill ${effectiveRoleView === 'buyer' ? 'is-active' : ''}`}
+                  onClick={() => navigatePortal('buyer-store')}
+                >
+                  Storefront
+                </button>
+              </>
             )}
-            <button
-              type="button"
-              className={`portal-switch-pill ${effectiveRoleView === 'reseller' && activePage !== 'add-balance' ? 'is-active' : ''}`}
-              onClick={() => navigatePortal('dashboard')}
-            >
-              Reseller Desk
-            </button>
-            <button
-              type="button"
-              className={`portal-switch-pill ${activePage === 'add-balance' ? 'is-active' : ''}`}
-              onClick={() => navigatePortal('add-balance')}
-            >
-              Add Funds
-            </button>
-            {currentUser.role === 'owner' && (
-              <button
-                type="button"
-                className={`portal-switch-pill ${activePage === 'admin-accounts' ? 'is-active' : ''}`}
-                onClick={() => navigatePortal('admin-accounts')}
-              >
-                Accounts ({data.accounts.length})
-              </button>
-            )}
-            {currentUser.role === 'owner' && (
-              <button
-                type="button"
-                className={`portal-switch-pill ${activePage === 'admin-deposits' ? 'is-active' : ''}`}
-                onClick={() => navigatePortal('admin-deposits')}
-              >
-                Payments{pendingDeposits + pendingOrders > 0 ? ` (${pendingDeposits + pendingOrders})` : ''}
-              </button>
-            )}
-            <button
-              type="button"
-              className={`portal-switch-pill ${effectiveRoleView === 'buyer' ? 'is-active' : ''}`}
-              onClick={() => navigatePortal('buyer-store')}
-            >
-              Storefront
-            </button>
           </div>
         )}
         {hasSession && currentUser && currentUser.role === 'buyer' && (
@@ -449,7 +597,32 @@ export const App: React.FC = () => {
               className={`portal-switch-pill ${activePage === 'buyer-verify' ? 'is-active' : ''}`}
               onClick={() => navigatePortal('buyer-verify')}
             >
-              Verify Key
+              Check Key
+            </button>
+          </div>
+        )}
+        {!hasSession && (
+          <div className="portal-switcher-bar" role="navigation" aria-label="Store Navigation">
+            <button
+              type="button"
+              className={`portal-switch-pill ${activePage === 'buyer-store' ? 'is-active' : ''}`}
+              onClick={() => navigatePortal('buyer-store')}
+            >
+              Storefront
+            </button>
+            <button
+              type="button"
+              className={`portal-switch-pill ${activePage === 'buyer-orders' ? 'is-active' : ''}`}
+              onClick={() => navigatePortal('buyer-orders')}
+            >
+              Track Order
+            </button>
+            <button
+              type="button"
+              className={`portal-switch-pill ${activePage === 'buyer-verify' ? 'is-active' : ''}`}
+              onClick={() => navigatePortal('buyer-verify')}
+            >
+              Check Key
             </button>
           </div>
         )}
@@ -492,8 +665,9 @@ export const App: React.FC = () => {
                 return null;
               }
             }}
-            onNavigateOrders={() => setActivePage('buyer-orders')}
+            onNavigateOrders={() => navigatePortal('buyer-orders')}
             onNavigateWallet={() => navigatePortal('buyer-wallet')}
+            onOpenAuth={() => openLoginWithIntent()}
             onNotify={notify}
           />
         )}
@@ -501,14 +675,9 @@ export const App: React.FC = () => {
         {activePage === 'buyer-wallet' && hasSession && currentUser && (
           <BuyerWalletView
             balanceUsd={currentUser.balanceUsd}
-            tiers={
-              data.depositTiers.length > 0
-                ? data.depositTiers
-                : currentUser.role === 'buyer'
-                  ? BUYER_DEPOSIT_TIERS
-                  : DEPOSIT_TIERS
-            }
+            username={currentUser.username}
             system={data.system}
+            paymentGateway={data.paymentGateway}
             deposits={data.deposits}
             canAddCredits={
               currentUser.role === 'owner' ||
@@ -528,21 +697,14 @@ export const App: React.FC = () => {
                 return null;
               }
             }}
-            onResetHwid={async (key) => {
-              try {
-                await portalApi.resetBuyerHwid(key);
-                notify('success', 'HWID Reset');
-              } catch (err) {
-                notify('error', err instanceof Error ? err.message : 'Reset failed');
-              }
-            }}
           />
         )}
 
-        {activePage === 'buyer-orders' && hasSession && (
+        {activePage === 'buyer-orders' && (
           <BuyerOrdersView
             orders={data.buyerOrders}
             products={data.products}
+            isAuthenticated={hasSession}
             onTrackOrder={async (orderId, buyerEmail) => {
               try {
                 const res = await portalApi.trackBuyerOrder(orderId, buyerEmail);
@@ -585,7 +747,6 @@ export const App: React.FC = () => {
                 return null;
               }
             }}
-            onNavigate={setActivePage}
             onNotify={notify}
           />
         )}
@@ -593,8 +754,9 @@ export const App: React.FC = () => {
         {currentUser && currentUser.role !== 'buyer' && activePage === 'add-balance' && (
           <AddBalanceView
             balanceUsd={currentUser.balanceUsd}
-            tiers={data.depositTiers}
+            username={currentUser.username}
             system={data.system}
+            paymentGateway={data.paymentGateway}
             deposits={data.deposits}
           />
         )}
@@ -602,56 +764,12 @@ export const App: React.FC = () => {
         {currentUser && currentUser.role !== 'buyer' && activePage === 'key-history' && (
           <KeyHistoryView
             keys={data.keys}
-            canDeviceReset={currentUser.role === 'owner' || currentUser.permissions.deviceReset}
-            canResetKeys={currentUser.role === 'owner' || currentUser.permissions.resetKeys}
-            onKeyAction={async (action, key) => {
-              try {
-                await portalApi.keyAction({ action, licenseKey: key });
-                await refreshPortal();
-                notify('success', 'Updated');
-              } catch (err) {
-                notify('error', err instanceof Error ? err.message : 'Action failed');
-              }
-            }}
             onNotify={notify}
           />
         )}
 
         {currentUser && currentUser.role !== 'buyer' && activePage === 'transactions' && (
           <TransactionsView activities={data.activities} deposits={data.deposits} />
-        )}
-
-        {currentUser && currentUser.role !== 'buyer' && activePage === 'api-access' && (
-          <ApiAccessView
-            apiKey={currentUser.apiKey}
-            products={data.products}
-            discountPercent={currentUser.discountPercent ?? 0}
-            onRotateKey={async () => {
-              try {
-                await portalApi.rotateApiKey();
-                await refreshPortal();
-                notify('success', 'API key rotated');
-              } catch (err) {
-                notify('error', err instanceof Error ? err.message : 'Rotate failed');
-              }
-            }}
-            onNotify={notify}
-          />
-        )}
-
-        {currentUser && currentUser.role !== 'buyer' && activePage === 'shop-bot' && (
-          <ShopBotView
-            shopBot={data.shopBot}
-            onSave={async (next) => {
-              try {
-                await portalApi.saveShopBot(next);
-                await refreshPortal();
-                notify('success', 'Saved');
-              } catch (err) {
-                notify('error', err instanceof Error ? err.message : 'Save failed');
-              }
-            }}
-          />
         )}
 
         {currentUser && currentUser.role !== 'buyer' && activePage === 'sub-sellers' && (
@@ -866,6 +984,7 @@ export const App: React.FC = () => {
             {activePage === 'admin-settings' && (
               <AdminSettingsView
                 system={data.system}
+                paymentGateway={data.paymentGateway}
                 supplier={data.supplier}
                 isRootOwner={currentUser.role === 'owner'}
                 onSaveSystem={async (next) => {
